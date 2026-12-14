@@ -1,0 +1,127 @@
+name: RX-TEAM HR | Flutter Web CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+      - ".github/workflows/deploy-flutter-web.yml"
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "desktop/**"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: rx-team-hr-pages
+  cancel-in-progress: true
+
+jobs:
+
+  build:
+    name: Build and Analyze Flutter Web
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: desktop
+
+    steps:
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter Version
+        run: flutter --version
+
+      - name: Validate Project
+        run: |
+          if [ ! -f pubspec.yaml ]; then
+            echo "::error::desktop/pubspec.yaml was not found"
+            exit 1
+          fi
+
+          if [ ! -d lib ]; then
+            echo "::error::desktop/lib directory was not found"
+            exit 1
+          fi
+
+      - name: Enable Flutter Web
+        run: flutter create --platforms=web .
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Check Formatting
+        run: dart format --output=none --set-exit-if-changed lib
+
+      - name: Analyze Flutter Code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build Production Web
+        run: |
+          flutter build web \
+            --release \
+            --base-href "/RX-TEAM-HR-v1.2.0-Evaluation/"
+
+      - name: Verify Build Output
+        run: |
+          if [ ! -f build/web/index.html ]; then
+            echo "::error::Flutter Web build failed: index.html missing"
+            exit 1
+          fi
+
+          echo "Build completed successfully."
+          ls -lah build/web
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rx-team-hr-web-build
+          path: desktop/build/web/
+          retention-days: 7
+
+      - name: Upload GitHub Pages Artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: desktop/build/web
+
+  deploy:
+    name: Deploy RX-TEAM HR
+    needs: build
+
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Deployment Summary
+        run: |
+          echo "## RX-TEAM HR Deployment" >> $GITHUB_STEP_SUMMARY
+          echo "Status: Successful" >> $GITHUB_STEP_SUMMARY
+          echo "Website: ${{ steps.deployment.outputs.page_url }}" >> $GITHUB_STEP_SUMMARY
