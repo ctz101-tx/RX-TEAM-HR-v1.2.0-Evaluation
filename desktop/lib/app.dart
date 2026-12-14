@@ -1,37 +1,242 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'screens/login_screen.dart';
 import 'screens/home_screen.dart';
 import 'services/api_client.dart';
 
 class RxTeamHrApp extends StatefulWidget {
   const RxTeamHrApp({super.key});
+
   @override
   State<RxTeamHrApp> createState() => _RxTeamHrAppState();
 }
+
 class _RxTeamHrAppState extends State<RxTeamHrApp> {
+  // Application configuration
+  static const String appName = 'RX-TEAM HR';
+
+  static const String _languageKey = 'rx_hr_language';
+  static const String _themeKey = 'rx_hr_dark_mode';
+
+  // Application state
   bool isArabic = true;
   bool darkMode = true;
+  bool isInitializing = true;
+
   String? accessToken;
   String? email;
-  final api = ApiClient();
 
-  void onLogin(String token, String username) {
-    setState(() { accessToken = token; email = username; });
+  late final ApiClient api;
+
+  @override
+  void initState() {
+    super.initState();
+
+    api = ApiClient();
+
+    _initializeApp();
   }
-  void logout() => setState(() { accessToken = null; email = null; });
+
+  // Initialize application settings
+  Future<void> _initializeApp() async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+
+      if (!mounted) return;
+
+      setState(() {
+        isArabic = preferences.getBool(_languageKey) ?? true;
+        darkMode = preferences.getBool(_themeKey) ?? true;
+        isInitializing = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+
+      setState(() {
+        isInitializing = false;
+      });
+    }
+  }
+
+  // Save language settings
+  Future<void> _changeLanguage(bool arabic) async {
+    if (isArabic == arabic) return;
+
+    setState(() {
+      isArabic = arabic;
+    });
+
+    final preferences = await SharedPreferences.getInstance();
+
+    await preferences.setBool(_languageKey, arabic);
+  }
+
+  // Change application theme
+  Future<void> _toggleTheme() async {
+    setState(() {
+      darkMode = !darkMode;
+    });
+
+    final preferences = await SharedPreferences.getInstance();
+
+    await preferences.setBool(_themeKey, darkMode);
+  }
+
+  // Login callback
+  void _onLogin(String token, String username) {
+    if (token.trim().isEmpty) return;
+
+    setState(() {
+      accessToken = token;
+      email = username;
+    });
+  }
+
+  // Logout callback
+  void _logout() {
+    setState(() {
+      accessToken = null;
+      email = null;
+    });
+  }
+
+  // Light theme
+  ThemeData _buildLightTheme() {
+    return ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.light,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF00B879),
+        brightness: Brightness.light,
+      ),
+      scaffoldBackgroundColor: const Color(0xFFF5F7FA),
+      appBarTheme: const AppBarTheme(
+        centerTitle: false,
+        elevation: 0,
+        backgroundColor: Colors.white,
+        foregroundColor: Color(0xFF17212B),
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: Colors.white,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFFF5F7FA),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+
+  // Dark theme
+  ThemeData _buildDarkTheme() {
+    return ThemeData(
+      useMaterial3: true,
+      brightness: Brightness.dark,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF00D084),
+        brightness: Brightness.dark,
+      ),
+      scaffoldBackgroundColor: const Color(0xFF101820),
+      appBarTheme: const AppBarTheme(
+        centerTitle: false,
+        elevation: 0,
+        backgroundColor: Color(0xFF17232D),
+        foregroundColor: Colors.white,
+      ),
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: const Color(0xFF1B2935),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xFF253541),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    );
+  }
+
+  // Loading screen
+  Widget _buildLoadingScreen() {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: appName,
+      theme: _buildDarkTheme(),
+      home: const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 20),
+              Text(
+                'RX-TEAM HR',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 2,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (isInitializing) {
+      return _buildLoadingScreen();
+    }
+
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'RX-TEAM HR',
+      title: appName,
+
+      theme: _buildLightTheme(),
+      darkTheme: _buildDarkTheme(),
+
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
-      theme: ThemeData(colorSchemeSeed: const Color(0xFF00B879), brightness: Brightness.light, useMaterial3: true),
-      darkTheme: ThemeData(colorSchemeSeed: const Color(0xFF00D084), brightness: Brightness.dark, useMaterial3: true),
+
+      locale: Locale(isArabic ? 'ar' : 'en'),
+
+      builder: (context, child) {
+        return Directionality(
+          textDirection:
+              isArabic ? TextDirection.rtl : TextDirection.ltr,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+
       home: accessToken == null
-        ? LoginScreen(api: api, isArabic: isArabic, onLocale: (v) => setState(() => isArabic = v),
-            onTheme: () => setState(() => darkMode = !darkMode), onLogin: onLogin)
-        : HomeScreen(api: api, token: accessToken!, email: email!, isArabic: isArabic, onLogout: logout),
+          ? LoginScreen(
+              api: api,
+              isArabic: isArabic,
+              onLocale: _changeLanguage,
+              onTheme: _toggleTheme,
+              onLogin: _onLogin,
+            )
+          : HomeScreen(
+              api: api,
+              token: accessToken!,
+              email: email!,
+              isArabic: isArabic,
+              onLogout: _logout,
+            ),
     );
   }
 }
