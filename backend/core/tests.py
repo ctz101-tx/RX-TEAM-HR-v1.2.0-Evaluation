@@ -1,0 +1,178 @@
+from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APIClient
+from .models import User, Company, CompanyMembership, Employee, Branch, Department, AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord
+
+class TenantIsolationTests(TestCase):
+    def setUp(self):
+        self.user_a = User.objects.create_user("a@example.com", "StrongPass!234", full_name="User A")
+        self.user_b = User.objects.create_user("b@example.com", "StrongPass!234", full_name="User B")
+        self.company_a = Company.objects.create(name="Company A")
+        self.company_b = Company.objects.create(name="Company B")
+        CompanyMembership.objects.create(user=self.user_a, company=self.company_a, role="owner")
+        CompanyMembership.objects.create(user=self.user_b, company=self.company_b, role="owner")
+        Employee.objects.create(company=self.company_b, employee_number="B-1", full_name="Private Employee")
+        self.client = APIClient()
+    def test_user_cannot_select_unrelated_company(self):
+        self.client.force_authenticate(self.user_a)
+        response = self.client.post("/api/auth/active-company/", {"company_id": self.company_b.id}, format="json")
+        self.assertEqual(response.status_code, 403)
+    def test_employee_api_requires_active_company(self):
+        self.client.force_authenticate(self.user_a)
+        response = self.client.get("/api/employees/", HTTP_X_COMPANY_ID=str(self.company_a.id))
+        self.assertIn(response.status_code, (403, 401))
+    def test_employee_queryset_is_company_scoped(self):
+        self.client.force_authenticate(self.user_a)
+        self.client.post("/api/auth/active-company/", {"company_id": self.company_a.id}, format="json")
+        response = self.client.get("/api/employees/", HTTP_X_COMPANY_ID=str(self.company_a.id))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
+
+class OrganizationTenantTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("owner@example.com", "StrongPass!234", full_name="Owner")
+        self.staff = User.objects.create_user("staff@example.com", "StrongPass!234", full_name="Staff")
+        self.a = Company.objects.create(name="Tenant A")
+        self.b = Company.objects.create(name="Tenant B")
+        CompanyMembership.objects.create(user=self.owner, company=self.a, role="owner")
+        CompanyMembership.objects.create(user=self.staff, company=self.a, role="employee")
+        Branch.objects.create(company=self.b, name="Secret Branch", code="SECRET")
+        self.client = APIClient()
+
+    def test_branch_list_is_tenant_scoped(self):
+        self.client.force_authenticate(self.owner)
+        response = self.client.get("/api/branches/", HTTP_X_COMPANY_ID=str(self.a.id))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
+    def test_employee_role_cannot_create_department(self):
+        self.client.force_authenticate(self.staff)
+        response = self.client.post("/api/departments/", {"name": "Finance", "code": "FIN"},
+                                    format="json", HTTP_X_COMPANY_ID=str(self.a.id))
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Department.objects.filter(company=self.a).exists())
+
+    def test_owner_can_create_branch(self):
+        self.client.force_authenticate(self.owner)
+        response = self.client.post("/api/branches/", {"name": "Main", "code": "MAIN"},
+                                    format="json", HTTP_X_COMPANY_ID=str(self.a.id))
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(Branch.objects.filter(company=self.a, code="MAIN").exists())
+
+class OrganizationStructureTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("owner@example.com", "StrongPass!234", full_name="Owner")
+        self.other = User.objects.create_user("other@example.com", "StrongPass!234", full_name="Other")
+        self.company = Company.objects.create(name="Tenant One")
+        self.other_company = Company.objects.create(name="Tenant Two")
+        CompanyMembership.objects.create(user=self.owner, company=self.company, role="owner")
+        CompanyMembership.objects.create(user=self.other, company=self.other_company, role="owner")
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        self.headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+
+    def test_company_creation_grants_creator_owner_membership(self):
+        response = self.client.post("/api/companies/create/", {"name": "New Co"}, format="json")
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(CompanyMembership.objects.filter(
+            user=self.owner, company_id=response.data["id"], role="owner", is_active=True
+        ).exists())
+
+    def test_owner_can_create_branch_and_list_is_tenant_scoped(self):
+        response = self.client.post("/api/branches/", {"name": "Main", "code": "HQ"},
+                                    format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["name"], "Main")
+        self.assertEqual(response.data["id"], Branch.objects.get(company=self.company).pk)
+
+    def test_user_cannot_access_other_tenant_branch(self):
+        foreign = Branch.objects.create(company=self.other_company, name="Secret Branch", code="S")
+        response = self.client.get(f"/api/branches/{foreign.pk}/", **self.headers)
+        self.assertEqual(response.status_code, 404)
+
+    def test_employee_role_cannot_create_department(self):
+        CompanyMembership.objects.filter(user=self.owner, company=self.company).update(role="employee")
+        response = self.client.post("/api/departments/", {"name": "Finance"},
+                                    format="json", **self.headers)
+        self.assertEqual(response.status_code, 403)
+
+
+class AttendanceModuleTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("attendance-owner@example.com", "StrongPass!234", full_name="Owner")
+        self.company = Company.objects.create(name="Attendance Tenant")
+        CompanyMembership.objects.create(user=self.owner, company=self.company, role="owner")
+        self.employee = Employee.objects.create(company=self.company, employee_number="E-001", full_name="Test Employee")
+        self.other_company = Company.objects.create(name="Other Tenant")
+        self.foreign_employee = Employee.objects.create(company=self.other_company, employee_number="X-1", full_name="Foreign")
+        self.client = APIClient()
+        self.client.force_authenticate(self.owner)
+        self.headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+
+    def test_owner_can_create_attendance(self):
+        response = self.client.post("/api/attendance/", {
+            "employee": self.employee.pk, "work_date": "2026-12-12",
+            "check_in": "2026-12-12T08:00:00Z", "check_out": "2026-12-12T16:00:00Z"
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(AttendanceRecord.objects.filter(company=self.company).count(), 1)
+
+    def test_cannot_record_foreign_employee(self):
+        response = self.client.post("/api/attendance/", {
+            "employee": self.foreign_employee.pk, "work_date": "2026-12-12"
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 400)
+
+    def test_checkout_must_be_after_checkin(self):
+        response = self.client.post("/api/attendance/", {
+            "employee": self.employee.pk, "work_date": "2026-12-12",
+            "check_in": "2026-12-12T16:00:00Z", "check_out": "2026-12-12T08:00:00Z"
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 400)
+
+    def test_employee_role_cannot_write_attendance(self):
+        CompanyMembership.objects.filter(user=self.owner, company=self.company).update(role="employee")
+        response = self.client.post("/api/attendance/", {
+            "employee": self.employee.pk, "work_date": "2026-12-12"
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 403)
+
+
+class HRWorkflowTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user("workflow-owner", "StrongPass!234", full_name="Owner")
+        self.company = Company.objects.create(name="Workflow Company")
+        CompanyMembership.objects.create(user=self.owner, company=self.company, role="owner")
+        self.employee = Employee.objects.create(company=self.company, employee_number="W-001", full_name="Worker")
+        self.client = APIClient(); self.client.force_authenticate(self.owner)
+        self.headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+
+    def test_shift_is_company_scoped_and_created(self):
+        response = self.client.post("/api/shifts/", {"name":"Morning", "start_time":"08:00", "end_time":"16:00", "grace_minutes":10}, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(WorkShift.objects.filter(company=self.company, name="Morning").exists())
+
+    def test_leave_requires_valid_date_range_and_can_be_reviewed(self):
+        response = self.client.post("/api/leaves/", {"employee":self.employee.pk, "leave_type":"annual", "start_date":"2026-12-20", "end_date":"2026-12-22"}, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        leave_id = response.data["id"]
+        review = self.client.post(f"/api/leaves/{leave_id}/review/", {"decision":"approved", "note":"Approved"}, format="json", **self.headers)
+        self.assertEqual(review.status_code, 200)
+        self.assertEqual(review.data["status"], "approved")
+
+    def test_payroll_net_is_calculated_and_workflow_moves_forward(self):
+        response = self.client.post("/api/payroll/", {"employee":self.employee.pk, "period_start":"2026-12-01", "period_end":"2026-12-31", "currency":"YER", "basic_salary":"100000", "allowances":"10000", "bonuses":"5000", "deductions":"5000"}, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        payroll_id = response.data["id"]
+        self.assertEqual(str(response.data["net_salary"]), "110000.00")
+        approved = self.client.post(f"/api/payroll/{payroll_id}/status/", {"status":"approved"}, format="json", **self.headers)
+        self.assertEqual(approved.status_code, 200)
+        paid = self.client.post(f"/api/payroll/{payroll_id}/status/", {"status":"paid"}, format="json", **self.headers)
+        self.assertEqual(paid.status_code, 200)
+
+    def test_payroll_rejects_foreign_employee(self):
+        other_company = Company.objects.create(name="Foreign")
+        foreign = Employee.objects.create(company=other_company, employee_number="F-1", full_name="Foreign")
+        response = self.client.post("/api/payroll/", {"employee":foreign.pk, "period_start":"2026-12-01", "period_end":"2026-12-31"}, format="json", **self.headers)
+        self.assertEqual(response.status_code, 400)
