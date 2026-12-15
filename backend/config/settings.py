@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from datetime import timedelta
 from dotenv import load_dotenv
+from corsheaders.defaults import default_headers
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -82,6 +83,10 @@ SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
 }
 CORS_ALLOWED_ORIGINS = [x.strip() for x in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if x.strip()]
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    r"^https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.rx-team-hr-v1-2-0-evaluation\.pages\.dev$",
+]
+CORS_ALLOW_HEADERS = (*default_headers, "x-company-id")
 CSRF_TRUSTED_ORIGINS = [x.strip() for x in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if x.strip()]
 SECURE_SSL_REDIRECT = os.getenv(
     "SECURE_SSL_REDIRECT", "0" if DEBUG else "1"

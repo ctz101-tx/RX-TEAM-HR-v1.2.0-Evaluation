@@ -79,8 +79,8 @@ python manage.py test
 python manage.py makemigrations --check --dry-run
 ```
 
-## Flutter Web (Netlify)
-إعداد `netlify.toml` يبني التطبيق من مجلد `desktop` باستخدام Flutter 3.29.3، ويستخدم `desktop/build/web` للنشر مع fallback لتوجيهات Flutter. عنوان API الإنتاجي مضبوط مركزياً؛ لا يحتاج الموظف إلى إدخاله. يمكن للمطور تغييره عند البناء باستخدام `--dart-define=API_BASE_URL=https://api.example.com/api`. اضبط `CORS_ALLOWED_ORIGINS` في الخادم على أصل Netlify المحدد فقط، دون wildcard.
+## Flutter Web (Cloudflare Pages / Netlify)
+يُنشر تطبيق Flutter Web من `desktop/build/web`، مع استمرار دعم إعداد Netlify الموجود. عنوان API الإنتاجي مضبوط مركزياً؛ لا يحتاج الموظف إلى إدخاله. يمكن للمطور تغييره عند البناء باستخدام `--dart-define=API_BASE_URL=https://api.example.com/api`. اضبط `CORS_ALLOWED_ORIGINS` على أصول الإنتاج والنطاقات المخصصة المستخدمة صراحة. يسمح Django تلقائياً بمعاينات HTTPS التابعة للمشروع فقط على نطاق `rx-team-hr-v1-2-0-evaluation.pages.dev`؛ لا يسمح بمصادر Cloudflare Pages الأخرى أو النطاقات المشابهة.
 
 ## Windows Desktop
 عميل Flutter يتضمن الآن واجهة وحدات تشغيلية أولية. ما زال يحتاج مراجعة UX واختباراً على Windows، وتخزين أسرار آمن، واستكمال التعديل والبحث والتقارير. لتوليد Windows runner:
