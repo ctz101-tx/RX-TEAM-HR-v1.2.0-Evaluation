@@ -1,27 +1,31 @@
-name: Deploy RX-TEAM HR Web
+name: Flutter Web CI
 
 on:
   push:
     branches: [main]
     paths:
       - "desktop/**"
+      - "scripts/build-netlify.sh"
+      - "netlify.toml"
+      - ".github/workflows/deploy-flutter-web.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "scripts/build-netlify.sh"
+      - "netlify.toml"
       - ".github/workflows/deploy-flutter-web.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: github-pages
+  group: flutter-web-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  validate:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +35,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: "3.29.3"
           cache: true
 
       - name: Enable Web
@@ -42,18 +46,18 @@ jobs:
         working-directory: desktop
         run: flutter pub get
 
+      - name: Run tests
+        working-directory: desktop
+        run: flutter test
+
+      - name: Check formatting
+        working-directory: desktop
+        run: dart format --output=none --set-exit-if-changed lib test
+
+      - name: Analyze
+        working-directory: desktop
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
       - name: Build Web
         working-directory: desktop
-        run: flutter build web --release --base-href "/RX-TEAM-HR-v1.2.0-Evaluation/"
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: desktop/build/web
-
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@v4
+        run: flutter build web --release

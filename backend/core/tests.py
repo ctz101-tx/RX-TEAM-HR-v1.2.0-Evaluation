@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
 from .models import User, Company, CompanyMembership, Employee, Branch, Department, AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord
@@ -19,8 +19,8 @@ class TenantIsolationTests(TestCase):
         self.assertEqual(response.status_code, 403)
     def test_employee_api_requires_active_company(self):
         self.client.force_authenticate(self.user_a)
-        response = self.client.get("/api/employees/", HTTP_X_COMPANY_ID=str(self.company_a.id))
-        self.assertIn(response.status_code, (403, 401))
+        response = self.client.get("/api/employees/")
+        self.assertEqual(response.status_code, 403)
     def test_employee_queryset_is_company_scoped(self):
         self.client.force_authenticate(self.user_a)
         self.client.post("/api/auth/active-company/", {"company_id": self.company_a.id}, format="json")
@@ -176,3 +176,61 @@ class HRWorkflowTests(TestCase):
         foreign = Employee.objects.create(company=other_company, employee_number="F-1", full_name="Foreign")
         response = self.client.post("/api/payroll/", {"employee":foreign.pk, "period_start":"2026-12-01", "period_end":"2026-12-31"}, format="json", **self.headers)
         self.assertEqual(response.status_code, 400)
+
+
+class AuthenticationAndCorsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("auth-test", "TestOnly!Pass1234")
+        self.client = APIClient()
+
+    def test_health_endpoint_checks_application_and_database(self):
+        response = self.client.get("/api/health/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "ok")
+        self.assertEqual(response.data["checks"]["database"], "connected")
+
+    def test_logout_blacklists_refresh_token(self):
+        login = self.client.post(
+            "/api/auth/token/",
+            {"username": "auth-test", "password": "TestOnly!Pass1234"},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+
+        logout = self.client.post(
+            "/api/auth/token/logout/",
+            {"refresh": login.data["refresh"]},
+            format="json",
+        )
+        self.assertEqual(logout.status_code, 205)
+
+        refresh = self.client.post(
+            "/api/auth/token/refresh/",
+            {"refresh": login.data["refresh"]},
+            format="json",
+        )
+        self.assertEqual(refresh.status_code, 401)
+
+    @override_settings(CORS_ALLOWED_ORIGINS=["https://hr.example.com"])
+    def test_cors_preflight_allows_only_configured_origin(self):
+        allowed = self.client.options(
+            "/api/auth/token/",
+            HTTP_ORIGIN="https://hr.example.com",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(
+            allowed["Access-Control-Allow-Origin"],
+            "https://hr.example.com",
+        )
+        self.assertIn("POST", allowed["Access-Control-Allow-Methods"])
+
+        denied = self.client.options(
+            "/api/auth/token/",
+            HTTP_ORIGIN="https://untrusted.example",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
+        )
+        self.assertNotIn("Access-Control-Allow-Origin", denied)

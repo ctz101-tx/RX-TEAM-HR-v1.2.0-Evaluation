@@ -1,0 +1,8 @@
+[build]
+command = "bash scripts/build-netlify.sh"
+publish = "desktop/build/web"
+
+[[redirects]]
+from = "/*"
+to = "/index.html"
+status = 200

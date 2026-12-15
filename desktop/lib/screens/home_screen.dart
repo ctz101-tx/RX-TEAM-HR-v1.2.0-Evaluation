@@ -7,7 +7,7 @@ class HomeScreen extends StatefulWidget {
   final String token;
   final String email;
   final bool isArabic;
-  final VoidCallback onLogout;
+  final Future<void> Function() onLogout;
 
   const HomeScreen({
     super.key,
@@ -1368,7 +1368,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
             IconButton(
               tooltip: t('تسجيل الخروج', 'Sign out'),
-              onPressed: widget.onLogout,
+              onPressed: () async {
+                try {
+                  await widget.onLogout();
+                } on ApiException {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        t(
+                          'تم تسجيل الخروج محلياً، وتعذر إبطال الجلسة على الخادم.',
+                          'Signed out locally, but the server could not revoke this session.',
+                        ),
+                      ),
+                    ),
+                  );
+                }
+              },
               icon: const Icon(Icons.logout),
             ),
           ],

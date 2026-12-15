@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../services/api_client.dart';
 
@@ -24,19 +26,26 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final username = TextEditingController();
   final password = TextEditingController();
-
-  final baseUrl = TextEditingController(
-    text: 'https://rx-team-hr-v1-2-0-evaluation.onrender.com/api',
-  );
+  Timer? _diagnosticsTimer;
 
   bool busy = false;
   String? error;
 
   @override
+  void initState() {
+    super.initState();
+    unawaited(widget.api.checkConnection());
+    _diagnosticsTimer = Timer.periodic(
+      const Duration(seconds: 45),
+      (_) => unawaited(widget.api.checkConnection()),
+    );
+  }
+
+  @override
   void dispose() {
     username.dispose();
     password.dispose();
-    baseUrl.dispose();
+    _diagnosticsTimer?.cancel();
     super.dispose();
   }
 
@@ -49,8 +58,6 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      await widget.api.setBaseUrl(baseUrl.text.trim());
-
       final result = await widget.api.login(
         username.text.trim(),
         password.text,
@@ -132,13 +139,41 @@ class _LoginScreenState extends State<LoginScreen> {
 
                     const SizedBox(height: 24),
 
-                    TextField(
-                      controller: baseUrl,
-                      keyboardType: TextInputType.url,
-                      decoration: InputDecoration(
-                        labelText: ar ? 'عنوان API' : 'API Base URL',
-                        prefixIcon: const Icon(Icons.cloud),
-                      ),
+                    ValueListenableBuilder<ConnectionStatus>(
+                      valueListenable: widget.api.connectionStatus,
+                      builder: (context, status, _) {
+                        final (label, color, icon) = switch (status) {
+                          ConnectionStatus.connected => (
+                              ar ? 'متصل' : 'Connected',
+                              Colors.green,
+                              Icons.cloud_done,
+                            ),
+                          ConnectionStatus.connecting => (
+                              ar ? 'جارٍ الاتصال' : 'Connecting',
+                              Colors.blue,
+                              Icons.cloud_sync,
+                            ),
+                          ConnectionStatus.serverUnavailable => (
+                              ar ? 'الخادم غير متاح' : 'Server unavailable',
+                              Colors.orange,
+                              Icons.cloud_off,
+                            ),
+                          ConnectionStatus.internetUnavailable => (
+                              ar ? 'لا يوجد اتصال بالإنترنت' : 'Internet unavailable',
+                              Colors.red,
+                              Icons.wifi_off,
+                            ),
+                        };
+                        return Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Chip(
+                            avatar: Icon(icon, size: 18, color: color),
+                            label: Text(label),
+                            side: BorderSide(color: color.withValues(alpha: 0.3)),
+                            backgroundColor: color.withValues(alpha: 0.08),
+                          ),
+                        );
+                      },
                     ),
 
                     const SizedBox(height: 12),
@@ -198,7 +233,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 12),
 
                     Text(
-                      ar ? 'المطور: CRZ101' : 'Developer: CRZ101',
+                      ar ? 'الموارد البشرية، بوضوح وثقة' : 'People operations, with clarity',
                       textAlign: TextAlign.center,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),

@@ -18,6 +18,7 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
 
   static const String _languageKey = 'rx_hr_language';
   static const String _themeKey = 'rx_hr_dark_mode';
+  final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
   // Application state
   bool isArabic = true;
@@ -34,8 +35,24 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
     super.initState();
 
     api = ApiClient();
+    api.sessionExpired.addListener(_handleSessionExpired);
 
     _initializeApp();
+  }
+
+  @override
+  void dispose() {
+    api.sessionExpired.removeListener(_handleSessionExpired);
+    api.dispose();
+    super.dispose();
+  }
+
+  void _handleSessionExpired() {
+    if (!api.sessionExpired.value || accessToken == null || !mounted) return;
+    setState(() {
+      accessToken = null;
+      email = null;
+    });
   }
 
   // Initialize application settings
@@ -94,11 +111,31 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
   }
 
   // Logout callback
-  void _logout() {
-    setState(() {
-      accessToken = null;
-      email = null;
-    });
+  Future<void> _logout() async {
+    var sessionRevoked = true;
+    try {
+      await api.logout();
+    } on ApiException {
+      sessionRevoked = false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          accessToken = null;
+          email = null;
+        });
+      }
+    }
+    if (!sessionRevoked) {
+      _scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(
+            isArabic
+                ? 'تم تسجيل الخروج محلياً، وتعذر إبطال الجلسة على الخادم.'
+                : 'Signed out locally, but the server could not revoke this session.',
+          ),
+        ),
+      );
+    }
   }
 
   // Light theme
@@ -206,6 +243,7 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: appName,
+      scaffoldMessengerKey: _scaffoldMessengerKey,
 
       theme: _buildLightTheme(),
       darkTheme: _buildDarkTheme(),
