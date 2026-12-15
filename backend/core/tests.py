@@ -216,28 +216,45 @@ class AuthenticationAndCorsTests(TestCase):
         )
         self.assertEqual(refresh.status_code, 401)
 
-    @override_settings(CORS_ALLOWED_ORIGINS=["https://hr.example.com"])
-    def test_cors_preflight_allows_only_configured_origin(self):
-        allowed = self.client.options(
-            "/api/auth/token/",
-            HTTP_ORIGIN="https://hr.example.com",
-            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
-            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
-        )
-        self.assertEqual(allowed.status_code, 200)
-        self.assertEqual(
-            allowed["Access-Control-Allow-Origin"],
-            "https://hr.example.com",
-        )
-        self.assertIn("POST", allowed["Access-Control-Allow-Methods"])
+    @override_settings(CORS_ALLOWED_ORIGINS=[
+        "https://rx-team-hr-v1-2-0-evaluation.pages.dev",
+        "https://hr.example.com",
+    ])
+    def test_cors_preflight_allows_production_and_project_preview_origins_only(self):
+        project_origins = [
+            "https://rx-team-hr-v1-2-0-evaluation.pages.dev",
+            "https://feature-branch.rx-team-hr-v1-2-0-evaluation.pages.dev",
+            "https://abc123.rx-team-hr-v1-2-0-evaluation.pages.dev",
+        ]
+        for origin in project_origins:
+            with self.subTest(origin=origin):
+                allowed = self.client.options(
+                    "/api/auth/token/",
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+                    HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type,authorization,x-company-id",
+                )
+                self.assertEqual(allowed.status_code, 200)
+                self.assertEqual(allowed["Access-Control-Allow-Origin"], origin)
+                self.assertIn("POST", allowed["Access-Control-Allow-Methods"])
+                self.assertIn("x-company-id", allowed["Access-Control-Allow-Headers"])
 
-        denied = self.client.options(
-            "/api/auth/token/",
-            HTTP_ORIGIN="https://untrusted.example",
-            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
-            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
-        )
-        self.assertNotIn("Access-Control-Allow-Origin", denied)
+        rejected_origins = [
+            "https://untrusted.example",
+            "https://other-project.pages.dev",
+            "https://rx-team-hr-v1-2-0-evaluation.pages.dev.attacker.example",
+            "http://preview.rx-team-hr-v1-2-0-evaluation.pages.dev",
+            "https://bad_label.rx-team-hr-v1-2-0-evaluation.pages.dev",
+        ]
+        for origin in rejected_origins:
+            with self.subTest(origin=origin):
+                denied = self.client.options(
+                    "/api/auth/token/",
+                    HTTP_ORIGIN=origin,
+                    HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+                    HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
+                )
+                self.assertNotIn("Access-Control-Allow-Origin", denied)
 
 
 class HR2SecureWorkflowTests(TestCase):

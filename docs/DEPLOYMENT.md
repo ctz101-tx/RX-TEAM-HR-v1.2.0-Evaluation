@@ -1,9 +1,9 @@
 # Deployment guide
 
-## Netlify (Flutter Web)
-The repository root `netlify.toml` pins Flutter 3.29.3 through `scripts/build-netlify.sh`, runs `flutter pub get`, tests, analysis and a release Web build, and publishes `desktop/build/web`. Netlify's redirect rule supports Flutter client-side routes. The API endpoint defaults to the production API and can be overridden for a developer build using `--dart-define=API_BASE_URL=https://api.example.com/api`; only HTTPS is accepted in release builds.
+## Flutter Web (Cloudflare Pages and Netlify)
+The repository root `netlify.toml` pins Flutter 3.29.3 through `scripts/build-netlify.sh`, runs `flutter pub get`, tests, analysis and a release Web build, and publishes `desktop/build/web`. The resulting Flutter Web bundle can also be published through Cloudflare Pages. The API endpoint defaults to the production API and can be overridden for a developer build using `--dart-define=API_BASE_URL=https://api.example.com/api`; only HTTPS is accepted in release builds.
 
-Set the backend's `CORS_ALLOWED_ORIGINS` to the exact Netlify site origin (and any custom domain), with no path or trailing slash, for example `https://your-site.netlify.app`. Set `CSRF_TRUSTED_ORIGINS` only for origins that need Django CSRF trust. Do not copy production credentials into Netlify or the Flutter build.
+Set the backend's `CORS_ALLOWED_ORIGINS` to exact production origins (including `https://rx-team-hr-v1-2-0-evaluation.pages.dev`, Netlify, and any custom domains in use), with no path or trailing slash. Django separately allows HTTPS preview origins with a single valid subdomain under this project's `rx-team-hr-v1-2-0-evaluation.pages.dev` domain; unrelated `pages.dev` projects and lookalike domains are not allowed. This is a project-specific origin regex, not a global CORS wildcard. The tenant header `X-Company-ID` is explicitly allowed for preflight requests. `CSRF_TRUSTED_ORIGINS` remains explicitly configured for origins that need Django CSRF trust; CORS preview access does not broaden CSRF trust. Do not copy production credentials into Cloudflare Pages or the Flutter build.
 
 ## Docker (recommended for evaluation)
 1. Copy `.env.example` to `.env`.
