@@ -74,12 +74,13 @@ docker compose --env-file .env -f infrastructure\docker-compose.yml exec api pyt
 cd backend
 $env:DATABASE_ENGINE="sqlite"
 $env:DJANGO_DEBUG="1"
-python manage.py makemigrations core
-python manage.py migrate
 python manage.py check
-python manage.py test core
+python manage.py test
+python manage.py makemigrations --check --dry-run
 ```
-يجب حفظ ملفات migrations الناتجة في المستودع ومراجعتها قبل أي إصدار عميل. هذه البيئة التي أنشئت فيها الحزمة لم تتوفر لها مكتبات Django أو Flutter أو اتصال إنترنت، لذلك لم تُنفذ الاختبارات هنا.
+
+## Flutter Web (Netlify)
+إعداد `netlify.toml` يبني التطبيق من مجلد `desktop` باستخدام Flutter 3.29.3، ويستخدم `desktop/build/web` للنشر مع fallback لتوجيهات Flutter. عنوان API الإنتاجي مضبوط مركزياً؛ لا يحتاج الموظف إلى إدخاله. يمكن للمطور تغييره عند البناء باستخدام `--dart-define=API_BASE_URL=https://api.example.com/api`. اضبط `CORS_ALLOWED_ORIGINS` في الخادم على أصل Netlify المحدد فقط، دون wildcard.
 
 ## Windows Desktop
 عميل Flutter يتضمن الآن واجهة وحدات تشغيلية أولية. ما زال يحتاج مراجعة UX واختباراً على Windows، وتخزين أسرار آمن، واستكمال التعديل والبحث والتقارير. لتوليد Windows runner:

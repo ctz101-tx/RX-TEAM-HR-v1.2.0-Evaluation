@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import path
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from core.views import (
+    LogoutView,
     HealthView, MeView, CompanyListView, CompanyCreateView, ActiveCompanyView,
     EmployeeListCreateView, EmployeeDetailView, BranchListCreateView, BranchDetailView,
     DepartmentListCreateView, DepartmentDetailView, AttendanceListCreateView, AttendanceDetailView, ShiftListCreateView, ShiftDetailView, LeaveListCreateView, LeaveDetailView, LeaveReviewView, PayrollListCreateView, PayrollDetailView, PayrollStatusView,
@@ -12,6 +13,7 @@ urlpatterns = [
     path("api/health/", HealthView.as_view(), name="health"),
     path("api/auth/token/", TokenObtainPairView.as_view(), name="token_obtain_pair"),
     path("api/auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
+    path("api/auth/token/logout/", LogoutView.as_view(), name="token_logout"),
     path("api/auth/active-company/", ActiveCompanyView.as_view(), name="active_company"),
     path("api/me/", MeView.as_view(), name="me"),
     path("api/companies/", CompanyListView.as_view(), name="companies"),
