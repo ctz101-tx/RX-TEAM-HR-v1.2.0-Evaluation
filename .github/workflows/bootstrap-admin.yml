@@ -27,7 +27,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Check required secrets
         run: |
@@ -47,7 +47,7 @@ jobs:
           fi
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -74,6 +74,16 @@ jobs:
 
           if not all(values.values()):
               raise SystemExit("Database URL is incomplete")
+
+          if values["POSTGRES_HOST"].startswith("dpg-") and "." not in values["POSTGRES_HOST"]:
+              raise SystemExit(
+                  "RXTEAM_DATABASE_URL uses a Render internal hostname, which GitHub Actions "
+                  "cannot resolve. Update this secret to Render's External Database URL."
+              )
+
+          for value in values.values():
+              escaped = value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::add-mask::{escaped}")
 
           with open(os.environ["GITHUB_ENV"], "a") as f:
               for key, value in values.items():
