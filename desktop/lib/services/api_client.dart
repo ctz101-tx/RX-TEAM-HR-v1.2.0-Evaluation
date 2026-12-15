@@ -330,6 +330,13 @@ class ApiClient {
     final headers = <String, String>{'Accept': 'application/json'};
     if (body != null) headers['Content-Type'] = 'application/json';
     if (token != null) headers['Authorization'] = 'Bearer $token';
+    final companyId = await getActiveCompany();
+    final path = uri.path.toLowerCase();
+    final isAuthEndpoint = path.contains('/auth/token/') ||
+        path.contains('/auth/password/change/');
+    if (token != null && companyId != null && !isAuthEndpoint) {
+      headers['X-Company-ID'] = companyId.toString();
+    }
     try {
       return await switch (method) {
         'POST' => _client.post(

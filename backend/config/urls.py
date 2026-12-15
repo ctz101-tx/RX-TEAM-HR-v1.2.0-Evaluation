@@ -6,6 +6,11 @@ from core.views import (
     HealthView, MeView, CompanyListView, CompanyCreateView, ActiveCompanyView,
     EmployeeListCreateView, EmployeeDetailView, BranchListCreateView, BranchDetailView,
     DepartmentListCreateView, DepartmentDetailView, AttendanceListCreateView, AttendanceDetailView, ShiftListCreateView, ShiftDetailView, LeaveListCreateView, LeaveDetailView, LeaveReviewView, PayrollListCreateView, PayrollDetailView, PayrollStatusView,
+    PasswordChangeView, EmployeeAccountCreateView, EmployeeAccountStatusView,
+    JobTitleListCreateView, JobTitleDetailView, AdminDashboardView,
+    EmployeePortalView, EmployeeSelfRecordsView, EmployeeLeaveCreateView,
+    ConversationListCreateView, ConversationDetailView, NotificationListView,
+    NotificationDetailView, AnnouncementListCreateView, AnnouncementDetailView,
 )
 
 urlpatterns = [
@@ -34,4 +39,19 @@ urlpatterns = [
     path("api/attendance/<int:pk>/", AttendanceDetailView.as_view(), name="attendance_detail"),
     path("api/employees/", EmployeeListCreateView.as_view(), name="employees"),
     path("api/employees/<int:pk>/", EmployeeDetailView.as_view(), name="employee_detail"),
+    path("api/auth/password/change/", PasswordChangeView.as_view(), name="password_change"),
+    path("api/employees/accounts/", EmployeeAccountCreateView.as_view(), name="employee_account_create"),
+    path("api/employees/<int:pk>/account/status/", EmployeeAccountStatusView.as_view(), name="employee_account_status"),
+    path("api/job-titles/", JobTitleListCreateView.as_view(), name="job_titles"),
+    path("api/job-titles/<int:pk>/", JobTitleDetailView.as_view(), name="job_title_detail"),
+    path("api/dashboard/", AdminDashboardView.as_view(), name="admin_dashboard"),
+    path("api/employee/portal/", EmployeePortalView.as_view(), name="employee_portal"),
+    path("api/employee/records/", EmployeeSelfRecordsView.as_view(), name="employee_records"),
+    path("api/employee/leaves/", EmployeeLeaveCreateView.as_view(), name="employee_leave_create"),
+    path("api/conversations/", ConversationListCreateView.as_view(), name="conversations"),
+    path("api/conversations/<int:pk>/", ConversationDetailView.as_view(), name="conversation_detail"),
+    path("api/notifications/", NotificationListView.as_view(), name="notifications"),
+    path("api/notifications/<int:pk>/", NotificationDetailView.as_view(), name="notification_detail"),
+    path("api/announcements/", AnnouncementListCreateView.as_view(), name="announcements"),
+    path("api/announcements/<int:pk>/", AnnouncementDetailView.as_view(), name="announcement_detail"),
 ]

@@ -3,11 +3,12 @@ from .models import CompanyMembership
 
 # Central role policy. Expand this map as modules are introduced.
 ROLE_CAPABILITIES = {
-    CompanyMembership.Role.OWNER: {"company.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write"},
-    CompanyMembership.Role.ADMIN: {"company.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write"},
-    CompanyMembership.Role.HR_MANAGER: {"employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write"},
-    CompanyMembership.Role.DEPARTMENT_MANAGER: {"employees.read", "org.read", "attendance.read", "leave.read"},
-    CompanyMembership.Role.EMPLOYEE: {"employees.read_self"},
+    CompanyMembership.Role.SYSTEM_SUPER_ADMIN: {"company.manage", "users.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write", "messages.read", "messages.write", "reports.read", "system.manage"},
+    CompanyMembership.Role.OWNER: {"company.manage", "users.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write", "messages.read", "messages.write", "reports.read"},
+    CompanyMembership.Role.ADMIN: {"company.manage", "users.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write", "messages.read", "messages.write", "reports.read"},
+    CompanyMembership.Role.HR_MANAGER: {"users.manage", "employees.read", "employees.write", "org.read", "org.write", "attendance.read", "attendance.write", "leave.read", "leave.write", "payroll.read", "payroll.write", "messages.read", "messages.write", "reports.read"},
+    CompanyMembership.Role.DEPARTMENT_MANAGER: {"employees.read", "org.read", "attendance.read", "leave.read", "messages.read", "messages.write"},
+    CompanyMembership.Role.EMPLOYEE: {"employees.read_self", "attendance.read_self", "leave.read_self", "leave.write", "payroll.read_self", "messages.read", "messages.write"},
 }
 
 def active_company_id(request):
@@ -56,3 +57,19 @@ class CanManagePayroll(BasePermission):
     def has_permission(self, request, view):
         capability = "payroll.read" if request.method in SAFE_METHODS else "payroll.write"
         return has_capability(request, capability)
+
+
+class CanManageUsers(BasePermission):
+    def has_permission(self, request, view):
+        return has_capability(request, "users.manage")
+
+
+class CanManageMessages(BasePermission):
+    def has_permission(self, request, view):
+        capability = "messages.read" if request.method in SAFE_METHODS else "messages.write"
+        return has_capability(request, capability)
+
+
+class CanManageAnnouncements(BasePermission):
+    def has_permission(self, request, view):
+        return has_capability(request, "company.manage")

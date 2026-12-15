@@ -47,6 +47,21 @@ void main() {
     api.dispose();
   });
 
+  test('tenant requests send the persisted company header', () async {
+    final preferences = await SharedPreferences.getInstance();
+    await preferences.setInt('active_company_id', 42);
+    final api = ApiClient(
+      client: MockClient((request) async {
+        expect(request.headers['x-company-id'], '42');
+        expect(request.headers['authorization'], 'Bearer access-test');
+        return http.Response('[]', 200);
+      }),
+    );
+
+    await api.request('GET', 'employees/', 'access-test');
+    api.dispose();
+  });
+
   test('health check reports a successful API response as connected', () async {
     final api = ApiClient(
       client: MockClient((request) async {
