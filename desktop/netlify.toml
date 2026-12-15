@@ -1,0 +1,11 @@
+# Netlify build configuration for the Flutter web build.
+# Paths are relative to the base directory ("desktop").
+[build]
+  command = "bash scripts/netlify-build.sh"
+  publish = "build/web"
+
+# Single-page app: serve index.html for unknown routes.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
