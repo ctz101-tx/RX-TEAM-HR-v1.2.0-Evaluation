@@ -35,6 +35,8 @@ class UserManager(BaseUserManager):
 class User(AbstractUser):
     email = models.EmailField(blank=True, null=True, unique=True)
     full_name = models.CharField(max_length=160, blank=True)
+    must_change_password = models.BooleanField(default=False)
+    is_account_suspended = models.BooleanField(default=False)
     USERNAME_FIELD = "username"
     REQUIRED_FIELDS = []
     objects = UserManager()
@@ -52,6 +54,7 @@ class Company(models.Model):
 
 class CompanyMembership(models.Model):
     class Role(models.TextChoices):
+        SYSTEM_SUPER_ADMIN = "system_super_admin", "System Super Admin"
         OWNER = "owner", "Owner"
         ADMIN = "admin", "Admin"
         HR_MANAGER = "hr_manager", "HR Manager"
@@ -97,6 +100,14 @@ class Employee(models.Model):
     full_name = models.CharField(max_length=180)
     email = models.EmailField(blank=True)
     job_title = models.CharField(max_length=140, blank=True)
+    job_title_record = models.ForeignKey("JobTitle", null=True, blank=True, on_delete=models.SET_NULL, related_name="employees")
+    manager = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL, related_name="direct_reports")
+    profile_image = models.CharField(max_length=500, blank=True)
+    address = models.CharField(max_length=500, blank=True)
+    employment_type = models.CharField(max_length=24, default="full_time")
+    employment_status = models.CharField(max_length=24, default="active")
+    emergency_contact_name = models.CharField(max_length=160, blank=True)
+    emergency_contact_phone = models.CharField(max_length=40, blank=True)
     phone = models.CharField(max_length=40, blank=True)
     hire_date = models.DateField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
@@ -261,3 +272,112 @@ class PayrollRecord(models.Model):
 
     def __str__(self):
         return f"{self.employee} - {self.period_start}"
+
+
+class JobTitle(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="job_titles")
+    name = models.CharField(max_length=140)
+    code = models.CharField(max_length=40, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.UniqueConstraint(fields=("company", "name"), name="uniq_job_title_per_company")]
+
+    def __str__(self):
+        return self.name
+
+
+class Conversation(models.Model):
+    class Status(models.TextChoices):
+        OPEN = "open", "Open"
+        PENDING = "pending", "Pending"
+        RESOLVED = "resolved", "Resolved"
+        CLOSED = "closed", "Closed"
+
+    class Kind(models.TextChoices):
+        DIRECT = "direct", "Direct"
+        DEPARTMENT = "department", "Department"
+        COMPANY = "company", "Company"
+        SUPPORT = "support", "Support"
+        COMPLAINT = "complaint", "Complaint"
+
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="conversations")
+    subject = models.CharField(max_length=240)
+    kind = models.CharField(max_length=16, choices=Kind.choices, default=Kind.DIRECT)
+    priority = models.CharField(max_length=16, choices=[("low","Low"),("normal","Normal"),("high","High"),("urgent","Urgent")], default="normal")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN)
+    department = models.ForeignKey(Department, null=True, blank=True, on_delete=models.SET_NULL, related_name="conversations")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="created_conversations")
+    participants = models.ManyToManyField(settings.AUTH_USER_MODEL, through="ConversationParticipant", related_name="conversations")
+    created_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        indexes = [models.Index(fields=("company", "status", "updated_at"), name="conv_company_status_idx")]
+
+
+class ConversationParticipant(models.Model):
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="participant_links")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="conversation_participations")
+    can_reply = models.BooleanField(default=True)
+    joined_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("conversation", "user"), name="uniq_conversation_participant")]
+
+
+class Message(models.Model):
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sent_messages")
+    body = models.TextField()
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [models.Index(fields=("conversation", "created_at"), name="message_conversation_time_idx")]
+
+
+class MessageAttachment(models.Model):
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="attachments")
+    original_name = models.CharField(max_length=255)
+    file = models.FileField(upload_to="message-attachments/")
+    uploaded_at = models.DateTimeField(default=timezone.now)
+
+
+class MessageReadReceipt(models.Model):
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="read_receipts")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="message_read_receipts")
+    read_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("message", "user"), name="uniq_message_read_receipt")]
+
+
+class Notification(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="notifications")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    title = models.CharField(max_length=240)
+    body = models.CharField(max_length=1000)
+    kind = models.CharField(max_length=32, default="general")
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=("user", "company", "is_read", "created_at"), name="notification_user_read_idx")]
+
+
+class Announcement(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="announcements")
+    title = models.CharField(max_length=240)
+    body = models.TextField()
+    is_important = models.BooleanField(default=False)
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="announcements")
+    published_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-published_at"]

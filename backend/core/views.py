@@ -1,6 +1,8 @@
 from django.db import transaction, connection
 from django.db.utils import DatabaseError
 from django.utils import timezone
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -10,6 +12,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import (
+    User,
     Company,
     CompanyMembership,
     Employee,
@@ -20,6 +23,13 @@ from .models import (
     WorkShift,
     LeaveRequest,
     PayrollRecord,
+    JobTitle,
+    Conversation,
+    ConversationParticipant,
+    Message,
+    MessageReadReceipt,
+    Notification,
+    Announcement,
 )
 from .serializers import (
     UserSerializer,
@@ -33,6 +43,13 @@ from .serializers import (
     LeaveRequestSerializer,
     LeaveReviewSerializer,
     PayrollRecordSerializer,
+    EmployeeAccountCreateSerializer,
+    AccountStatusSerializer,
+    JobTitleSerializer,
+    ConversationSerializer,
+    MessageSerializer,
+    NotificationSerializer,
+    AnnouncementSerializer,
 )
 from .permissions import (
     HasActiveCompany,
@@ -42,6 +59,10 @@ from .permissions import (
     CanManageLeave,
     CanManagePayroll,
     membership_for,
+    has_capability,
+    CanManageUsers,
+    CanManageMessages,
+    CanManageAnnouncements,
 )
 
 
@@ -716,3 +737,391 @@ class PayrollStatusView(APIView):
         )
 
         return Response(PayrollRecordSerializer(record).data)
+
+
+class PasswordChangeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        new_password = request.data.get("new_password")
+        old_password = request.data.get("old_password")
+        if not new_password:
+            return Response({"detail": "كلمة المرور الجديدة مطلوبة."}, status=400)
+        if request.user.must_change_password:
+            pass
+        elif not old_password or not request.user.check_password(old_password):
+            return Response({"detail": "كلمة المرور الحالية غير صحيحة."}, status=400)
+        try:
+            validate_password(new_password, request.user)
+        except DjangoValidationError as exc:
+            return Response({"detail": exc.messages}, status=400)
+        request.user.set_password(new_password)
+        request.user.must_change_password = False
+        request.user.save(update_fields=["password", "must_change_password"])
+        return Response({"detail": "تم تغيير كلمة المرور."})
+
+
+class EmployeeAccountCreateView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany, CanManageUsers]
+
+    @transaction.atomic
+    def post(self, request):
+        membership = membership_for(request)
+        serializer = EmployeeAccountCreateSerializer(
+            data=request.data,
+            context={
+                "company_id": membership.company_id,
+                "company": membership.company,
+                "actor": request.user,
+                "ip_address": request.META.get("REMOTE_ADDR"),
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        employee = serializer.save()
+        return Response({
+            "employee": EmployeeSerializer(employee, context={"company_id": membership.company_id}).data,
+            "initial_password": employee.initial_password,
+            "delivery": "one_time",
+        }, status=201)
+
+
+class EmployeeAccountStatusView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany, CanManageUsers]
+
+    def post(self, request, pk):
+        membership = membership_for(request)
+        employee = Employee.objects.select_related("user").filter(company_id=membership.company_id, pk=pk).first()
+        if not employee or not employee.user_id:
+            return Response({"detail": "الموظف أو حسابه غير موجود."}, status=404)
+        serializer = AccountStatusSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        active = serializer.validated_data["is_active"]
+        employee.is_active = active
+        employee.save(update_fields=["is_active"])
+        employee.user.is_active = active
+        employee.user.is_account_suspended = not active
+        employee.user.save(update_fields=["is_active", "is_account_suspended"])
+        AuditEvent.objects.create(
+            company=membership.company,
+            actor=request.user,
+            action="employee.account.status_changed",
+            object_type="Employee",
+            object_id=str(employee.pk),
+            ip_address=request.META.get("REMOTE_ADDR"),
+        )
+        return Response({"id": employee.pk, "is_active": active})
+
+
+class JobTitleListCreateView(TenantScopedListCreateView):
+    model, serializer_class, capability_permission, audit_label = (
+        JobTitle, JobTitleSerializer, CanManageOrganization, "job_title"
+    )
+
+
+class JobTitleDetailView(TenantScopedDetailView):
+    model, serializer_class, capability_permission, audit_label = (
+        JobTitle, JobTitleSerializer, CanManageOrganization, "job_title"
+    )
+
+
+class AdminDashboardView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        if not has_capability(request, "reports.read"):
+            return Response({"detail": "لا تملك صلاحية عرض لوحة الإدارة."}, status=403)
+        company = membership.company
+        today = timezone.localdate()
+        pending_leaves = LeaveRequest.objects.filter(company=company, status=LeaveRequest.Status.PENDING).count()
+        unread_messages = Message.objects.filter(
+            conversation__company=company,
+            conversation__participant_links__user=request.user,
+        ).exclude(read_receipts__user=request.user).distinct().count()
+        return Response({
+            "employees": {
+                "total": Employee.objects.filter(company=company).count(),
+                "active": Employee.objects.filter(company=company, is_active=True).count(),
+                "inactive": Employee.objects.filter(company=company, is_active=False).count(),
+            },
+            "departments": Department.objects.filter(company=company).count(),
+            "branches": Branch.objects.filter(company=company).count(),
+            "attendance": {
+                "today_present": AttendanceRecord.objects.filter(company=company, work_date=today, status=AttendanceRecord.Status.PRESENT).count(),
+                "today_late": AttendanceRecord.objects.filter(company=company, work_date=today, status=AttendanceRecord.Status.LATE).count(),
+            },
+            "pending_leave_requests": pending_leaves,
+            "payroll": {
+                "draft": PayrollRecord.objects.filter(company=company, status=PayrollRecord.Status.DRAFT).count(),
+                "approved": PayrollRecord.objects.filter(company=company, status=PayrollRecord.Status.APPROVED).count(),
+                "paid": PayrollRecord.objects.filter(company=company, status=PayrollRecord.Status.PAID).count(),
+            },
+            "unread_messages": unread_messages,
+            "open_support_requests": Conversation.objects.filter(company=company, kind=Conversation.Kind.SUPPORT, status__in=["open","pending"]).count(),
+            "recent_activity": [
+                {
+                    "action": item.action,
+                    "object_type": item.object_type,
+                    "object_id": item.object_id,
+                    "created_at": item.created_at,
+                }
+                for item in AuditEvent.objects.filter(company=company).select_related("actor")[:10]
+            ],
+        })
+
+
+class EmployeePortalView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        employee = Employee.objects.filter(company_id=membership.company_id, user=request.user).first()
+        if not employee:
+            return Response({"detail": "لا يوجد ملف موظف مرتبط بهذا الحساب."}, status=404)
+        today = timezone.localdate()
+        return Response({
+            "profile": EmployeeSerializer(employee, context={"company_id": membership.company_id}).data,
+            "attendance": {
+                "month_present": AttendanceRecord.objects.filter(
+                    company=membership.company,
+                    employee=employee,
+                    work_date__year=today.year,
+                    work_date__month=today.month,
+                    status__in=[AttendanceRecord.Status.PRESENT, AttendanceRecord.Status.LATE],
+                ).count(),
+                "month_late": AttendanceRecord.objects.filter(company=membership.company, employee=employee, work_date__year=today.year, work_date__month=today.month, status=AttendanceRecord.Status.LATE).count(),
+            },
+            "pending_leaves": LeaveRequest.objects.filter(company=membership.company, employee=employee, status=LeaveRequest.Status.PENDING).count(),
+            "announcements": AnnouncementSerializer(
+                Announcement.objects.filter(company=membership.company),
+                many=True,
+            ).data[:5],
+            "unread_notifications": Notification.objects.filter(company=membership.company, user=request.user, is_read=False).count(),
+        })
+
+
+class EmployeeSelfRecordsView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        employee = Employee.objects.filter(company_id=membership.company_id, user=request.user).first()
+        if not employee:
+            return Response({"detail": "لا يوجد ملف موظف مرتبط بهذا الحساب."}, status=404)
+        resource = request.query_params.get("resource", "profile")
+        if resource == "attendance":
+            data = AttendanceRecordSerializer(
+                AttendanceRecord.objects.filter(company=membership.company, employee=employee).select_related("employee"),
+                many=True,
+            ).data
+        elif resource == "leaves":
+            data = LeaveRequestSerializer(
+                LeaveRequest.objects.filter(company=membership.company, employee=employee),
+                many=True,
+            ).data
+        elif resource == "payroll":
+            data = PayrollRecordSerializer(
+                PayrollRecord.objects.filter(company=membership.company, employee=employee),
+                many=True,
+            ).data
+        else:
+            data = EmployeeSerializer(employee, context={"company_id": membership.company_id}).data
+        return Response(data)
+
+
+class EmployeeLeaveCreateView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    @transaction.atomic
+    def post(self, request):
+        membership = membership_for(request)
+        employee = Employee.objects.filter(company_id=membership.company_id, user=request.user).first()
+        if not employee:
+            return Response({"detail": "لا يوجد ملف موظف مرتبط بهذا الحساب."}, status=404)
+        payload = dict(request.data)
+        payload["employee"] = employee.pk
+        serializer = LeaveRequestSerializer(
+            data=payload,
+            context={"company_id": membership.company_id},
+        )
+        serializer.is_valid(raise_exception=True)
+        leave = serializer.save(company=membership.company)
+        Notification.objects.create(
+            company=membership.company,
+            user=request.user,
+            title="تم استلام طلب الإجازة",
+            body="تم إرسال طلب الإجازة للمراجعة.",
+            kind="leave",
+        )
+        return Response(LeaveRequestSerializer(leave).data, status=201)
+
+
+class ConversationListCreateView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany, CanManageMessages]
+
+    def get(self, request):
+        membership = membership_for(request)
+        conversations = Conversation.objects.filter(
+            company=membership.company,
+            participant_links__user=request.user,
+        ).distinct().prefetch_related("messages")
+        return Response(ConversationSerializer(conversations, many=True, context={"request": request}).data)
+
+    @transaction.atomic
+    def post(self, request):
+        membership = membership_for(request)
+        kind = request.data.get("kind", "direct")
+        subject = (request.data.get("subject") or "").strip()
+        if not subject:
+            return Response({"detail": "الموضوع مطلوب."}, status=400)
+        department = None
+        department_id = request.data.get("department_id")
+        if department_id:
+            department = Department.objects.filter(company=membership.company, pk=department_id).first()
+            if not department:
+                return Response({"detail": "القسم غير موجود."}, status=404)
+        conversation = Conversation.objects.create(
+            company=membership.company,
+            subject=subject,
+            kind=kind if kind in Conversation.Kind.values else Conversation.Kind.DIRECT,
+            priority=request.data.get("priority", "normal"),
+            status=Conversation.Status.OPEN,
+            department=department,
+            created_by=request.user,
+        )
+        ConversationParticipant.objects.create(conversation=conversation, user=request.user)
+
+        recipient_ids = request.data.get("recipient_user_ids", [])
+        if department_id:
+            recipient_ids = list(Employee.objects.filter(company=membership.company, department=department, user__isnull=False).values_list("user_id", flat=True))
+        elif request.data.get("company_wide"):
+            recipient_ids = list(Employee.objects.filter(company=membership.company, user__isnull=False).values_list("user_id", flat=True))
+        else:
+            recipient_ids = [int(value) for value in recipient_ids if str(value).isdigit()]
+
+        valid_ids = set(User.objects.filter(pk__in=recipient_ids).values_list("pk", flat=True))
+        membership_ids = set(CompanyMembership.objects.filter(company=membership.company, user_id__in=valid_ids, is_active=True).values_list("user_id", flat=True))
+        for user_id in membership_ids:
+            if user_id != request.user.pk:
+                ConversationParticipant.objects.get_or_create(conversation=conversation, user_id=user_id)
+                Notification.objects.create(
+                    company=membership.company,
+                    user_id=user_id,
+                    title="رسالة داخلية جديدة",
+                    body=subject,
+                    kind="message",
+                )
+        body = (request.data.get("body") or "").strip()
+        if body:
+            Message.objects.create(conversation=conversation, sender=request.user, body=body)
+        return Response(ConversationSerializer(conversation, context={"request": request}).data, status=201)
+
+
+class ConversationDetailView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany, CanManageMessages]
+
+    def get_conversation(self, request, pk):
+        membership = membership_for(request)
+        return Conversation.objects.filter(
+            company=membership.company,
+            pk=pk,
+            participant_links__user=request.user,
+        ).distinct().first()
+
+    def get(self, request, pk):
+        conversation = self.get_conversation(request, pk)
+        if not conversation:
+            return Response({"detail": "المحادثة غير موجودة."}, status=404)
+        messages = list(conversation.messages.select_related("sender").prefetch_related("attachments"))
+        for message in messages:
+            MessageReadReceipt.objects.get_or_create(message=message, user=request.user)
+        return Response({
+            "conversation": ConversationSerializer(conversation, context={"request": request}).data,
+            "messages": MessageSerializer(messages, many=True).data,
+        })
+
+    @transaction.atomic
+    def post(self, request, pk):
+        conversation = self.get_conversation(request, pk)
+        if not conversation:
+            return Response({"detail": "المحادثة غير موجودة."}, status=404)
+        participant = ConversationParticipant.objects.filter(
+            conversation=conversation,
+            user=request.user,
+            can_reply=True,
+        ).first()
+        if not participant:
+            return Response({"detail": "ليست لديك صلاحية الرد في هذه المحادثة."}, status=403)
+        body = (request.data.get("body") or "").strip()
+        if not body:
+            return Response({"detail": "نص الرسالة مطلوب."}, status=400)
+        message = Message.objects.create(conversation=conversation, sender=request.user, body=body)
+        for participant in conversation.participants.exclude(pk=request.user.pk):
+            Notification.objects.create(
+                company=conversation.company,
+                user=participant,
+                title="رد جديد في المحادثة",
+                body=conversation.subject,
+                kind="message",
+            )
+        conversation.save(update_fields=["updated_at"])
+        return Response(MessageSerializer(message).data, status=201)
+
+    def patch(self, request, pk):
+        conversation = self.get_conversation(request, pk)
+        if not conversation:
+            return Response({"detail": "المحادثة غير موجودة."}, status=404)
+        membership = membership_for(request)
+        if membership.role not in {
+            CompanyMembership.Role.OWNER,
+            CompanyMembership.Role.ADMIN,
+            CompanyMembership.Role.HR_MANAGER,
+        }:
+            return Response({"detail": "ليست لديك صلاحية تغيير حالة المحادثة."}, status=403)
+        status_value = request.data.get("status")
+        if status_value in Conversation.Status.values:
+            conversation.status = status_value
+            conversation.save(update_fields=["status", "updated_at"])
+        return Response(ConversationSerializer(conversation, context={"request": request}).data)
+
+
+class NotificationListView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        notifications = Notification.objects.filter(company=membership.company, user=request.user)
+        unread_only = request.query_params.get("unread") == "1"
+        if unread_only:
+            notifications = notifications.filter(is_read=False)
+        return Response(NotificationSerializer(notifications, many=True).data)
+
+    def post(self, request):
+        membership = membership_for(request)
+        Notification.objects.filter(company=membership.company, user=request.user).update(is_read=True)
+        return Response({"detail": "تم تعليم الإشعارات كمقروءة."})
+
+
+class NotificationDetailView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def patch(self, request, pk):
+        membership = membership_for(request)
+        notification = Notification.objects.filter(company=membership.company, user=request.user, pk=pk).first()
+        if not notification:
+            return Response({"detail": "الإشعار غير موجود."}, status=404)
+        notification.is_read = True
+        notification.save(update_fields=["is_read"])
+        return Response(NotificationSerializer(notification).data)
+
+
+class AnnouncementListCreateView(TenantScopedListCreateView):
+    model, serializer_class, capability_permission, audit_label = (
+        Announcement, AnnouncementSerializer, CanManageAnnouncements, "announcement"
+    )
+
+
+class AnnouncementDetailView(TenantScopedDetailView):
+    model, serializer_class, capability_permission, audit_label = (
+        Announcement, AnnouncementSerializer, CanManageAnnouncements, "announcement"
+    )

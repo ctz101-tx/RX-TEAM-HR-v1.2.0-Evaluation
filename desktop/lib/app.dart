@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'screens/login_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/employee_portal_screen.dart';
 import 'services/api_client.dart';
 
 class RxTeamHrApp extends StatefulWidget {
@@ -27,6 +28,7 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
 
   String? accessToken;
   String? email;
+  String? role;
 
   late final ApiClient api;
 
@@ -52,6 +54,7 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
     setState(() {
       accessToken = null;
       email = null;
+      role = null;
     });
   }
 
@@ -107,7 +110,36 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
     setState(() {
       accessToken = token;
       email = username;
+      role = null;
     });
+    api.getMe(token).then((profile) {
+      if (!mounted) return;
+      final active = profile['active_company'];
+      String? nextRole;
+      if (active is Map) nextRole = active['role']?.toString();
+      if (nextRole == null) {
+        final companies = profile['companies'];
+        if (companies is List && companies.isNotEmpty && companies.first is Map) {
+          final companyId = companies.first['company_id'];
+          final id = companyId is int
+              ? companyId
+              : int.tryParse(companyId?.toString() ?? '');
+          if (id != null) {
+            api.chooseCompany(token, id).then((_) {
+              api.getMe(token).then((selectedProfile) {
+                if (!mounted) return;
+                final selected = selectedProfile['active_company'];
+                setState(() {
+                  role = selected is Map ? selected['role']?.toString() : null;
+                });
+              }).catchError((_) {});
+            }).catchError((_) {});
+            return;
+          }
+        }
+      }
+      setState(() => role = nextRole);
+    }).catchError((_) {});
   }
 
   // Logout callback
@@ -268,13 +300,21 @@ class _RxTeamHrAppState extends State<RxTeamHrApp> {
               onTheme: _toggleTheme,
               onLogin: _onLogin,
             )
-          : HomeScreen(
-              api: api,
-              token: accessToken!,
-              email: email!,
-              isArabic: isArabic,
-              onLogout: _logout,
-            ),
+          : role == 'employee'
+              ? EmployeePortalScreen(
+                  api: api,
+                  token: accessToken!,
+                  email: email!,
+                  isArabic: isArabic,
+                  onLogout: _logout,
+                )
+              : HomeScreen(
+                  api: api,
+                  token: accessToken!,
+                  email: email!,
+                  isArabic: isArabic,
+                  onLogout: _logout,
+                ),
     );
   }
 }

@@ -1,7 +1,11 @@
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework.test import APIClient
-from .models import User, Company, CompanyMembership, Employee, Branch, Department, AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord
+from .models import (
+    User, Company, CompanyMembership, Employee, Branch, Department,
+    AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord,
+    Conversation, ConversationParticipant,
+)
 
 class TenantIsolationTests(TestCase):
     def setUp(self):
@@ -234,3 +238,120 @@ class AuthenticationAndCorsTests(TestCase):
             HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
         )
         self.assertNotIn("Access-Control-Allow-Origin", denied)
+
+
+class HR2SecureWorkflowTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="HR2 Tenant")
+        self.other = Company.objects.create(name="Other Tenant")
+        self.owner = User.objects.create_user("hr2-owner", "StrongPass!234", full_name="Owner")
+        CompanyMembership.objects.create(user=self.owner, company=self.company, role="owner")
+        self.owner_client = APIClient()
+        self.owner_client.force_authenticate(self.owner)
+        self.headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+
+    def test_employee_account_created_transactionally_with_employee_role(self):
+        response = self.owner_client.post("/api/employees/accounts/", {
+            "employee_number": "NEW-001",
+            "full_name": "New Employee",
+            "email": "new.employee@example.com",
+            "phone": "777777777",
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        employee = Employee.objects.get(employee_number="NEW-001", company=self.company)
+        self.assertIsNotNone(employee.user)
+        self.assertTrue(employee.user.must_change_password)
+        membership = CompanyMembership.objects.get(user=employee.user, company=self.company)
+        self.assertEqual(membership.role, "employee")
+        self.assertIn("initial_password", response.data)
+
+    def test_employee_portal_and_records_are_owned_by_authenticated_employee(self):
+        employee_user = User.objects.create_user("portal-user", "StrongPass!234")
+        CompanyMembership.objects.create(user=employee_user, company=self.company, role="employee")
+        employee = Employee.objects.create(company=self.company, user=employee_user, employee_number="P-1", full_name="Portal User")
+        private = Employee.objects.create(company=self.other, employee_number="P-SECRET", full_name="Secret")
+        PayrollRecord.objects.create(company=self.company, employee=employee, period_start="2026-12-01", period_end="2026-12-31")
+        PayrollRecord.objects.create(company=self.other, employee=private, period_start="2026-12-01", period_end="2026-12-31", basic_salary=999)
+        client = APIClient()
+        client.force_authenticate(employee_user)
+        headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+        portal = client.get("/api/employee/portal/", **headers)
+        self.assertEqual(portal.status_code, 200)
+        payroll = client.get("/api/employee/records/?resource=payroll", **headers)
+        self.assertEqual(payroll.status_code, 200)
+        self.assertEqual(len(payroll.data), 1)
+        foreign_header = {"HTTP_X_COMPANY_ID": str(self.other.pk)}
+        denied = client.get("/api/employee/portal/", **foreign_header)
+        self.assertEqual(denied.status_code, 403)
+
+    def test_employee_can_create_leave_and_admin_receives_dashboard_stats(self):
+        employee_user = User.objects.create_user("leave-user", "StrongPass!234")
+        CompanyMembership.objects.create(user=employee_user, company=self.company, role="employee")
+        employee = Employee.objects.create(company=self.company, user=employee_user, employee_number="L-1", full_name="Leave User")
+        client = APIClient()
+        client.force_authenticate(employee_user)
+        headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+        response = client.post("/api/employee/leaves/", {
+            "leave_type": "annual",
+            "start_date": "2026-12-20",
+            "end_date": "2026-12-22",
+            "reason": "Family",
+        }, format="json", **headers)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(LeaveRequest.objects.get(employee=employee).status, "pending")
+
+        dashboard = self.owner_client.get("/api/dashboard/", **self.headers)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertEqual(dashboard.data["pending_leave_requests"], 1)
+
+    def test_employee_account_rejects_cross_tenant_foreign_keys(self):
+        foreign_branch = Branch.objects.create(company=self.other, name="Foreign", code="FOREIGN")
+        response = self.owner_client.post("/api/employees/accounts/", {
+            "employee_number": "CROSS-1",
+            "full_name": "Cross Tenant",
+            "email": "cross@example.com",
+            "branch": foreign_branch.pk,
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Employee.objects.filter(employee_number="CROSS-1").exists())
+
+    def test_conversation_reply_requires_can_reply_participant_flag(self):
+        employee = User.objects.create_user("reply-user", "StrongPass!234")
+        CompanyMembership.objects.create(user=employee, company=self.company, role="employee")
+        conversation = Conversation.objects.create(
+            company=self.company,
+            subject="Restricted",
+            kind=Conversation.Kind.SUPPORT,
+            created_by=self.owner,
+        )
+        ConversationParticipant.objects.create(conversation=conversation, user=self.owner)
+        ConversationParticipant.objects.create(conversation=conversation, user=employee, can_reply=False)
+        client = APIClient()
+        client.force_authenticate(employee)
+        response = client.post(
+            f"/api/conversations/{conversation.pk}/",
+            {"body": "This reply must be rejected"},
+            format="json",
+            HTTP_X_COMPANY_ID=str(self.company.pk),
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_conversation_membership_prevents_cross_employee_access(self):
+        admin = self.owner
+        employee_a = User.objects.create_user("message-a", "StrongPass!234")
+        employee_b = User.objects.create_user("message-b", "StrongPass!234")
+        CompanyMembership.objects.create(user=employee_a, company=self.company, role="employee")
+        CompanyMembership.objects.create(user=employee_b, company=self.company, role="employee")
+        response = self.owner_client.post("/api/conversations/", {
+            "subject": "Help request",
+            "kind": "support",
+            "priority": "high",
+            "body": "I need help",
+            "recipient_user_ids": [employee_a.pk],
+        }, format="json", **self.headers)
+        self.assertEqual(response.status_code, 201)
+        conversation_id = response.data["id"]
+        client_b = APIClient()
+        client_b.force_authenticate(employee_b)
+        denied = client_b.get(f"/api/conversations/{conversation_id}/", HTTP_X_COMPANY_ID=str(self.company.pk))
+        self.assertEqual(denied.status_code, 404)

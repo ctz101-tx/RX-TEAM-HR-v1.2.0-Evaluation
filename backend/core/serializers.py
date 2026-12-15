@@ -1,10 +1,21 @@
 from rest_framework import serializers
-from .models import User, Company, CompanyMembership, Employee, Branch, Department, AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from secrets import token_urlsafe
+
+from .models import (
+    User, Company, CompanyMembership, Employee, Branch, Department,
+    AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord, JobTitle,
+    Conversation, ConversationParticipant, Message, MessageAttachment,
+    MessageReadReceipt, Notification, Announcement, AuditEvent,
+)
 
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ("id", "username", "email", "full_name")
+        fields = ("id", "username", "email", "full_name", "must_change_password", "is_account_suspended")
+        read_only_fields = ("id", "must_change_password", "is_account_suspended")
 
 class CompanySerializer(serializers.ModelSerializer):
     role = serializers.CharField(source="membership_role", read_only=True)
@@ -16,7 +27,10 @@ class EmployeeSerializer(serializers.ModelSerializer):
     class Meta:
         model = Employee
         fields = ("id", "employee_number", "full_name", "email", "phone", "job_title",
-                  "hire_date", "branch", "department", "shift", "is_active", "created_at")
+                  "job_title_record", "manager", "profile_image", "address",
+                  "employment_type", "employment_status", "emergency_contact_name",
+                  "emergency_contact_phone", "hire_date", "branch", "department",
+                  "shift", "is_active", "created_at")
         read_only_fields = ("id", "created_at")
     def validate_branch(self, value):
         company_id = self.context.get("company_id")
@@ -32,6 +46,16 @@ class EmployeeSerializer(serializers.ModelSerializer):
         company_id = self.context.get("company_id")
         if value and value.company_id != company_id:
             raise serializers.ValidationError("الوردية لا تتبع الشركة النشطة.")
+        return value
+    def validate_job_title_record(self, value):
+        company_id = self.context.get("company_id")
+        if value and value.company_id != company_id:
+            raise serializers.ValidationError("المسمى الوظيفي لا يتبع الشركة النشطة.")
+        return value
+    def validate_manager(self, value):
+        company_id = self.context.get("company_id")
+        if value and value.company_id != company_id:
+            raise serializers.ValidationError("مدير الموظف لا يتبع الشركة النشطة.")
         return value
 
 
@@ -151,3 +175,145 @@ class PayrollRecordSerializer(serializers.ModelSerializer):
         if self.instance and self.instance.status != PayrollRecord.Status.DRAFT:
             raise serializers.ValidationError("لا يمكن تعديل مسير غير مسودة.")
         return attrs
+
+
+class JobTitleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JobTitle
+        fields = ("id", "name", "code", "is_active", "created_at")
+        read_only_fields = ("id", "created_at")
+
+
+class EmployeeAccountCreateSerializer(serializers.Serializer):
+    employee_number = serializers.CharField(max_length=40)
+    full_name = serializers.CharField(max_length=180)
+    email = serializers.EmailField()
+    phone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    department = serializers.PrimaryKeyRelatedField(queryset=Department.objects.all(), required=False, allow_null=True)
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    job_title_record = serializers.PrimaryKeyRelatedField(queryset=JobTitle.objects.all(), required=False, allow_null=True)
+    manager = serializers.PrimaryKeyRelatedField(queryset=Employee.objects.all(), required=False, allow_null=True)
+    hire_date = serializers.DateField(required=False, allow_null=True)
+    employment_type = serializers.CharField(max_length=24, required=False, default="full_time")
+    employment_status = serializers.CharField(max_length=24, required=False, default="active")
+    address = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    emergency_contact_name = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    emergency_contact_phone = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    username = serializers.CharField(max_length=150, required=False)
+
+    def validate_email(self, value):
+        value = value.strip().lower()
+        if User.objects.filter(email=value).exists():
+            raise serializers.ValidationError("يوجد حساب مستخدم بهذا البريد الإلكتروني.")
+        return value
+
+    def validate_employee_number(self, value):
+        company_id = self.context["company_id"]
+        if Employee.objects.filter(company_id=company_id, employee_number=value.strip()).exists():
+            raise serializers.ValidationError("رقم الموظف مستخدم بالفعل في هذه الشركة.")
+        return value.strip()
+
+    def validate_username(self, value):
+        if value and User.objects.filter(username=value.strip()).exists():
+            raise serializers.ValidationError("اسم المستخدم مستخدم بالفعل.")
+        return value.strip() if value else ""
+
+    def validate_department(self, value):
+        if value and value.company_id != self.context["company_id"]:
+            raise serializers.ValidationError("القسم لا يتبع الشركة النشطة.")
+        return value
+
+    def validate_branch(self, value):
+        if value and value.company_id != self.context["company_id"]:
+            raise serializers.ValidationError("الفرع لا يتبع الشركة النشطة.")
+        return value
+
+    def validate_job_title_record(self, value):
+        if value and value.company_id != self.context["company_id"]:
+            raise serializers.ValidationError("المسمى الوظيفي لا يتبع الشركة النشطة.")
+        return value
+
+    def validate_manager(self, value):
+        if value and value.company_id != self.context["company_id"]:
+            raise serializers.ValidationError("مدير الموظف لا يتبع الشركة النشطة.")
+        return value
+
+    @transaction.atomic
+    def create(self, validated_data):
+        company = self.context["company"]
+        actor = self.context["actor"]
+        email = validated_data["email"]
+        username = validated_data.get("username") or email
+
+        initial_password = token_urlsafe(18)
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=initial_password,
+            full_name=validated_data["full_name"],
+            must_change_password=True,
+        )
+        employee = Employee.objects.create(
+            company=company,
+            user=user,
+            job_title=validated_data.pop("job_title_record").name if validated_data.get("job_title_record") else "",
+            **validated_data,
+        )
+        CompanyMembership.objects.create(
+            user=user,
+            company=company,
+            role=CompanyMembership.Role.EMPLOYEE,
+        )
+        AuditEvent.objects.create(
+            company=company,
+            actor=actor,
+            action="employee.account.created",
+            object_type="Employee",
+            object_id=str(employee.pk),
+            ip_address=self.context.get("ip_address"),
+        )
+        employee.initial_password = initial_password
+        return employee
+
+
+class AccountStatusSerializer(serializers.Serializer):
+    is_active = serializers.BooleanField()
+
+
+class ConversationSerializer(serializers.ModelSerializer):
+    unread_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Conversation
+        fields = ("id", "subject", "kind", "priority", "status", "department", "created_by",
+                  "created_at", "updated_at", "unread_count")
+        read_only_fields = ("id", "created_by", "created_at", "updated_at")
+
+    def get_unread_count(self, obj):
+        request = self.context.get("request")
+        if not request:
+            return 0
+        return obj.messages.exclude(read_receipts__user=request.user).distinct().count()
+
+
+class MessageSerializer(serializers.ModelSerializer):
+    sender_name = serializers.CharField(source="sender.full_name", read_only=True)
+
+    class Meta:
+        model = Message
+        fields = ("id", "conversation", "sender", "sender_name", "body", "created_at")
+        read_only_fields = ("id", "conversation", "sender", "sender_name", "created_at")
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Notification
+        fields = ("id", "title", "body", "kind", "is_read", "created_at")
+        read_only_fields = ("id", "created_at")
+
+
+class AnnouncementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Announcement
+        fields = ("id", "title", "body", "is_important", "published_by", "published_at", "expires_at")
+        read_only_fields = ("id", "published_by", "published_at")
