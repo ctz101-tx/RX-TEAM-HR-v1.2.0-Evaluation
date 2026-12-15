@@ -1,0 +1,10 @@
+# This file lives in the base directory ("desktop"), so paths are relative to it.
+[build]
+  command = "bash scripts/netlify-build.sh"
+  publish = "build/web"
+
+# Single-page app: serve index.html for client-side routes.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
