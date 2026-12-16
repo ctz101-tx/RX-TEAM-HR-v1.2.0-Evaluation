@@ -840,7 +840,20 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
 
-      'branches' || 'departments' => [
+      'branches' => [
+          _Field(
+            'name',
+            'الاسم',
+            'Name',
+            true,
+          ),
+          _Field(
+            'code',
+            'الرمز',
+            'Code',
+          ),
+        ],
+      'departments' => [
           _Field(
             'name',
             'الاسم',

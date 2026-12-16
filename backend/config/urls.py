@@ -11,6 +11,8 @@ from core.views import (
     EmployeePortalView, EmployeeSelfRecordsView, EmployeeLeaveCreateView,
     ConversationListCreateView, ConversationDetailView, NotificationListView,
     NotificationDetailView, AnnouncementListCreateView, AnnouncementDetailView,
+    EmployeeClockView, EmployeeLeaveBalanceView, CompanySettingsView, EmployeeDocumentView,
+    EmployeeDocumentDownloadView,
 )
 
 urlpatterns = [
@@ -48,6 +50,11 @@ urlpatterns = [
     path("api/employee/portal/", EmployeePortalView.as_view(), name="employee_portal"),
     path("api/employee/records/", EmployeeSelfRecordsView.as_view(), name="employee_records"),
     path("api/employee/leaves/", EmployeeLeaveCreateView.as_view(), name="employee_leave_create"),
+    path("api/employee/attendance/clock/", EmployeeClockView.as_view(), name="employee_clock"),
+    path("api/employee/leave-balances/", EmployeeLeaveBalanceView.as_view(), name="employee_leave_balances"),
+    path("api/company/settings/", CompanySettingsView.as_view(), name="company_settings"),
+    path("api/employee-documents/", EmployeeDocumentView.as_view(), name="employee_documents"),
+    path("api/employee-documents/<int:pk>/download/", EmployeeDocumentDownloadView.as_view(), name="employee_document_download"),
     path("api/conversations/", ConversationListCreateView.as_view(), name="conversations"),
     path("api/conversations/<int:pk>/", ConversationDetailView.as_view(), name="conversation_detail"),
     path("api/notifications/", NotificationListView.as_view(), name="notifications"),

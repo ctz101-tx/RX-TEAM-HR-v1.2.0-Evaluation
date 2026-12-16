@@ -3,10 +3,14 @@ from django.db.utils import DatabaseError
 from django.utils import timezone
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.http import FileResponse
+from datetime import datetime, timedelta
+from decimal import Decimal
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, generics
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -30,6 +34,8 @@ from .models import (
     MessageReadReceipt,
     Notification,
     Announcement,
+    LeaveBalance,
+    EmployeeDocument,
 )
 from .serializers import (
     UserSerializer,
@@ -50,6 +56,9 @@ from .serializers import (
     MessageSerializer,
     NotificationSerializer,
     AnnouncementSerializer,
+    LeaveBalanceSerializer,
+    EmployeeDocumentSerializer,
+    CompanySettingsSerializer,
 )
 from .permissions import (
     HasActiveCompany,
@@ -217,9 +226,28 @@ class EmployeeListCreateView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         membership = membership_for(self.request)
-        return Employee.objects.filter(
+        queryset = Employee.objects.filter(
             company_id=membership.company_id
         ).select_related("branch", "department")
+        search = self.request.query_params.get("search")
+        if search:
+            queryset = queryset.filter(
+                full_name__icontains=search
+            ) | queryset.filter(
+                employee_number__icontains=search
+            ) | queryset.filter(
+                email__icontains=search
+            )
+        department = self.request.query_params.get("department")
+        if department:
+            queryset = queryset.filter(department_id=department)
+        branch = self.request.query_params.get("branch")
+        if branch:
+            queryset = queryset.filter(branch_id=branch)
+        employment_status = self.request.query_params.get("employment_status")
+        if employment_status:
+            queryset = queryset.filter(employment_status=employment_status)
+        return queryset
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -278,12 +306,18 @@ class EmployeeDetailView(generics.RetrieveUpdateDestroyAPIView):
         AuditEvent.objects.create(
             company=membership.company,
             actor=self.request.user,
-            action="employee.deleted",
+            action="employee.archived",
             object_type="Employee",
             object_id=str(instance.pk),
             ip_address=self.request.META.get("REMOTE_ADDR"),
         )
-        instance.delete()
+        instance.is_active = False
+        instance.employment_status = "archived"
+        instance.save(update_fields=["is_active", "employment_status"])
+        if instance.user_id:
+            instance.user.is_active = False
+            instance.user.is_account_suspended = True
+            instance.user.save(update_fields=["is_active", "is_account_suspended"])
 
 
 class TenantUnitListCreateView(generics.ListCreateAPIView):
@@ -483,12 +517,12 @@ class AttendanceDetailView(generics.RetrieveUpdateDestroyAPIView):
         AuditEvent.objects.create(
             company=membership.company,
             actor=self.request.user,
-            action="attendance.deleted",
+            action="attendance.correction_requested",
             object_type="AttendanceRecord",
             object_id=str(instance.pk),
             ip_address=self.request.META.get("REMOTE_ADDR"),
         )
-        instance.delete()
+        raise ValidationError({"detail": "لا يسمح بحذف سجلات الحضور؛ استخدم التصحيح أو الاعتماد."})
 
 
 class TenantScopedListCreateView(generics.ListCreateAPIView):
@@ -577,15 +611,26 @@ class TenantScopedDetailView(generics.RetrieveUpdateDestroyAPIView):
     @transaction.atomic
     def perform_destroy(self, instance):
         membership = membership_for(self.request)
+        if isinstance(instance, WorkShift):
+            instance.is_active = False
+            instance.save(update_fields=["is_active"])
+            action = f"{self.audit_label}.deactivated"
+        elif isinstance(instance, PayrollRecord):
+            if instance.status != PayrollRecord.Status.DRAFT:
+                raise ValidationError({"detail": "لا يمكن حذف مسير رواتب تمت مراجعته أو دفعه."})
+            action = f"{self.audit_label}.deleted"
+            instance.delete()
+        else:
+            action = f"{self.audit_label}.deleted"
+            instance.delete()
         AuditEvent.objects.create(
             company=membership.company,
             actor=self.request.user,
-            action=f"{self.audit_label}.deleted",
+            action=action,
             object_type=self.model.__name__,
             object_id=str(instance.pk),
             ip_address=self.request.META.get("REMOTE_ADDR"),
         )
-        instance.delete()
 
 
 class ShiftListCreateView(TenantScopedListCreateView):
@@ -659,6 +704,17 @@ class LeaveReviewView(APIView):
             "reviewed_by",
             "reviewed_at",
         ])
+        if leave.status == LeaveRequest.Status.APPROVED:
+            balance = LeaveBalance.objects.select_for_update().filter(
+                company=membership.company,
+                employee=leave.employee,
+                leave_type=leave.leave_type,
+                year=leave.start_date.year,
+            ).first()
+            if balance:
+                leave_days = Decimal(str((leave.end_date - leave.start_date).days + 1))
+                balance.used_days = balance.used_days + leave_days
+                balance.save(update_fields=["used_days", "updated_at"])
 
         AuditEvent.objects.create(
             company=membership.company,
@@ -892,6 +948,10 @@ class EmployeePortalView(APIView):
                 "month_late": AttendanceRecord.objects.filter(company=membership.company, employee=employee, work_date__year=today.year, work_date__month=today.month, status=AttendanceRecord.Status.LATE).count(),
             },
             "pending_leaves": LeaveRequest.objects.filter(company=membership.company, employee=employee, status=LeaveRequest.Status.PENDING).count(),
+            "leave_balances": LeaveBalanceSerializer(
+                LeaveBalance.objects.filter(company=membership.company, employee=employee, year=today.year),
+                many=True,
+            ).data,
             "announcements": AnnouncementSerializer(
                 Announcement.objects.filter(company=membership.company),
                 many=True,
@@ -927,6 +987,88 @@ class EmployeeSelfRecordsView(APIView):
         else:
             data = EmployeeSerializer(employee, context={"company_id": membership.company_id}).data
         return Response(data)
+
+
+class EmployeeClockView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    @transaction.atomic
+    def post(self, request):
+        membership = membership_for(request)
+        employee = Employee.objects.select_related("shift").select_for_update().filter(
+            company_id=membership.company_id,
+            user=request.user,
+            is_active=True,
+        ).first()
+        if not employee:
+            return Response({"detail": "لا يوجد ملف موظف نشط مرتبط بهذا الحساب."}, status=404)
+
+        action = str(request.data.get("action", "")).lower()
+        if action not in {"clock_in", "clock_out"}:
+            return Response({"detail": "الإجراء يجب أن يكون clock_in أو clock_out."}, status=400)
+
+        now = timezone.now()
+        today = timezone.localdate()
+        record = AttendanceRecord.objects.select_for_update().filter(
+            company=membership.company,
+            employee=employee,
+            work_date=today,
+        ).first()
+
+        if action == "clock_in":
+            if record and record.check_in:
+                return Response({"detail": "تم تسجيل الحضور لهذا اليوم بالفعل."}, status=409)
+            status_value = AttendanceRecord.Status.PRESENT
+            if employee.shift_id:
+                local_now = timezone.localtime(now)
+                scheduled = datetime.combine(today, employee.shift.start_time)
+                if timezone.is_aware(local_now):
+                    scheduled = timezone.make_aware(scheduled, timezone.get_current_timezone())
+                grace_end = scheduled + timedelta(minutes=employee.shift.grace_minutes)
+                if local_now > grace_end:
+                    status_value = AttendanceRecord.Status.LATE
+            record = record or AttendanceRecord(company=membership.company, employee=employee, work_date=today)
+            record.check_in = now
+            record.status = status_value
+            record.source = AttendanceRecord.Source.QR
+            record.save()
+            AuditEvent.objects.create(
+                company=membership.company,
+                actor=request.user,
+                action="attendance.clock_in",
+                object_type="AttendanceRecord",
+                object_id=str(record.pk),
+                ip_address=request.META.get("REMOTE_ADDR"),
+            )
+        else:
+            if not record or not record.check_in:
+                return Response({"detail": "يجب تسجيل الحضور أولاً."}, status=409)
+            if record.check_out:
+                return Response({"detail": "تم تسجيل الانصراف لهذا اليوم بالفعل."}, status=409)
+            record.check_out = now
+            record.save(update_fields=["check_out", "updated_at"])
+            AuditEvent.objects.create(
+                company=membership.company,
+                actor=request.user,
+                action="attendance.clock_out",
+                object_type="AttendanceRecord",
+                object_id=str(record.pk),
+                ip_address=request.META.get("REMOTE_ADDR"),
+            )
+
+        return Response(AttendanceRecordSerializer(record, context={"company_id": membership.company_id}).data)
+
+
+class EmployeeLeaveBalanceView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        employee = Employee.objects.filter(company_id=membership.company_id, user=request.user, is_active=True).first()
+        if not employee:
+            return Response({"detail": "لا يوجد ملف موظف نشط مرتبط بهذا الحساب."}, status=404)
+        balances = LeaveBalance.objects.filter(company=membership.company, employee=employee, year=timezone.localdate().year)
+        return Response(LeaveBalanceSerializer(balances, many=True).data)
 
 
 class EmployeeLeaveCreateView(APIView):
@@ -1113,6 +1255,129 @@ class NotificationDetailView(APIView):
         notification.is_read = True
         notification.save(update_fields=["is_read"])
         return Response(NotificationSerializer(notification).data)
+
+
+class CompanySettingsView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request):
+        membership = membership_for(request)
+        if not has_capability(request, "company.manage"):
+            return Response({"detail": "لا تملك صلاحية عرض إعدادات الشركة."}, status=403)
+        return Response(CompanySettingsSerializer(membership.company).data)
+
+    def patch(self, request):
+        membership = membership_for(request)
+        if not has_capability(request, "company.manage"):
+            return Response({"detail": "لا تملك صلاحية تعديل إعدادات الشركة."}, status=403)
+        allowed_fields = {"name", "legal_name", "time_zone", "currency", "work_week_start"}
+        serializer = CompanySettingsSerializer(
+            membership.company,
+            data={key: value for key, value in request.data.items() if key in allowed_fields},
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        company = serializer.save()
+        AuditEvent.objects.create(
+            company=company,
+            actor=request.user,
+            action="company.settings.updated",
+            object_type="Company",
+            object_id=str(company.pk),
+            ip_address=request.META.get("REMOTE_ADDR"),
+        )
+        return Response(CompanySettingsSerializer(company).data)
+
+
+class EmployeeDocumentView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+    MAX_SIZE = 10 * 1024 * 1024
+    ALLOWED_TYPES = {
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    }
+
+    def get(self, request):
+        membership = membership_for(request)
+        queryset = EmployeeDocument.objects.filter(company=membership.company, is_active=True)
+        if has_capability(request, "employees.read"):
+            employee_id = request.query_params.get("employee")
+            if employee_id:
+                queryset = queryset.filter(employee_id=employee_id)
+        else:
+            employee = Employee.objects.filter(company=membership.company, user=request.user).first()
+            if not employee:
+                return Response({"detail": "لا يوجد ملف موظف مرتبط بهذا الحساب."}, status=404)
+            queryset = queryset.filter(employee=employee)
+        return Response(EmployeeDocumentSerializer(queryset.select_related("employee"), many=True, context={"request": request}).data)
+
+    @transaction.atomic
+    def post(self, request):
+        membership = membership_for(request)
+        if not has_capability(request, "employees.write"):
+            return Response({"detail": "لا تملك صلاحية رفع مستندات الموظفين."}, status=403)
+        employee_id = request.data.get("employee")
+        employee = Employee.objects.filter(company=membership.company, pk=employee_id).first()
+        uploaded = request.FILES.get("file")
+        if not employee:
+            return Response({"detail": "الموظف غير موجود."}, status=404)
+        if not uploaded:
+            return Response({"detail": "الملف مطلوب."}, status=400)
+        if uploaded.size > self.MAX_SIZE:
+            return Response({"detail": "حجم الملف يتجاوز الحد المسموح 10 ميجابايت."}, status=400)
+        content_type = getattr(uploaded, "content_type", "") or ""
+        if content_type not in self.ALLOWED_TYPES:
+            return Response({"detail": "نوع الملف غير مسموح."}, status=400)
+        title = str(request.data.get("title", "")).strip()
+        if not title:
+            return Response({"detail": "عنوان المستند مطلوب."}, status=400)
+        document = EmployeeDocument.objects.create(
+            company=membership.company,
+            employee=employee,
+            uploaded_by=request.user,
+            category=request.data.get("category", EmployeeDocument.Category.OTHER),
+            title=title,
+            file=uploaded,
+            original_name=uploaded.name,
+            content_type=content_type,
+            size_bytes=uploaded.size,
+        )
+        AuditEvent.objects.create(
+            company=membership.company,
+            actor=request.user,
+            action="employee_document.uploaded",
+            object_type="EmployeeDocument",
+            object_id=str(document.pk),
+            ip_address=request.META.get("REMOTE_ADDR"),
+        )
+        return Response(EmployeeDocumentSerializer(document, context={"request": request}).data, status=201)
+
+
+class EmployeeDocumentDownloadView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request, pk):
+        membership = membership_for(request)
+        document = EmployeeDocument.objects.select_related("employee").filter(
+            company=membership.company,
+            pk=pk,
+            is_active=True,
+        ).first()
+        if not document:
+            return Response({"detail": "المستند غير موجود."}, status=404)
+        if not has_capability(request, "employees.read"):
+            employee = Employee.objects.filter(company=membership.company, user=request.user).first()
+            if not employee or document.employee_id != employee.pk:
+                return Response({"detail": "لا تملك صلاحية الوصول إلى هذا المستند."}, status=403)
+        return FileResponse(
+            document.file.open("rb"),
+            as_attachment=True,
+            filename=document.original_name,
+            content_type=document.content_type or "application/octet-stream",
+        )
 
 
 class AnnouncementListCreateView(TenantScopedListCreateView):
