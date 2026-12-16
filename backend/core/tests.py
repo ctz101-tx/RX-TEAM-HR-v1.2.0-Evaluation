@@ -399,6 +399,12 @@ class HR2LifecycleTests(TestCase):
         own = self.employee_client.get("/api/employee-documents/", **self.headers)
         self.assertEqual(own.status_code, 200)
         self.assertEqual(len(own.data), 1)
+        document_id = own.data[0]["id"]
+        download = self.employee_client.get(
+            f"/api/employee-documents/{document_id}/download/",
+            **self.headers,
+        )
+        self.assertEqual(download.status_code, 200)
 
 
 class HR2SecureWorkflowTests(TestCase):

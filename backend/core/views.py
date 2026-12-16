@@ -3,6 +3,7 @@ from django.db.utils import DatabaseError
 from django.utils import timezone
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.http import FileResponse
 from datetime import datetime, timedelta
 from decimal import Decimal
 
@@ -1353,6 +1354,30 @@ class EmployeeDocumentView(APIView):
             ip_address=request.META.get("REMOTE_ADDR"),
         )
         return Response(EmployeeDocumentSerializer(document, context={"request": request}).data, status=201)
+
+
+class EmployeeDocumentDownloadView(APIView):
+    permission_classes = [IsAuthenticated, HasActiveCompany]
+
+    def get(self, request, pk):
+        membership = membership_for(request)
+        document = EmployeeDocument.objects.select_related("employee").filter(
+            company=membership.company,
+            pk=pk,
+            is_active=True,
+        ).first()
+        if not document:
+            return Response({"detail": "المستند غير موجود."}, status=404)
+        if not has_capability(request, "employees.read"):
+            employee = Employee.objects.filter(company=membership.company, user=request.user).first()
+            if not employee or document.employee_id != employee.pk:
+                return Response({"detail": "لا تملك صلاحية الوصول إلى هذا المستند."}, status=403)
+        return FileResponse(
+            document.file.open("rb"),
+            as_attachment=True,
+            filename=document.original_name,
+            content_type=document.content_type or "application/octet-stream",
+        )
 
 
 class AnnouncementListCreateView(TenantScopedListCreateView):

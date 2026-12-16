@@ -343,8 +343,8 @@ class EmployeeDocumentSerializer(serializers.ModelSerializer):
         request = self.context.get("request")
         if not obj.file:
             return None
-        url = obj.file.url
-        return request.build_absolute_uri(url) if request else url
+        path = f"/api/employee-documents/{obj.pk}/download/"
+        return request.build_absolute_uri(path) if request else path
 
 
 class CompanySettingsSerializer(serializers.ModelSerializer):
