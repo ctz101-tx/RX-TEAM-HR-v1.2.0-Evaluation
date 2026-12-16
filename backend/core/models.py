@@ -2,6 +2,7 @@ from django.conf import settings
 from django.contrib.auth.models import AbstractUser, BaseUserManager
 from django.db import models
 from django.utils import timezone
+from decimal import Decimal
 
 class UserManager(BaseUserManager):
     use_in_migrations = True
@@ -48,6 +49,9 @@ class Company(models.Model):
     name = models.CharField(max_length=180)
     legal_name = models.CharField(max_length=220, blank=True)
     is_active = models.BooleanField(default=True)
+    time_zone = models.CharField(max_length=64, default="Asia/Aden")
+    currency = models.CharField(max_length=3, default="YER")
+    work_week_start = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(default=timezone.now)
     def __str__(self):
         return self.name
@@ -226,6 +230,54 @@ class LeaveRequest(models.Model):
         return f"{self.employee} - {self.start_date}"
 
 
+class LeaveBalance(models.Model):
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="leave_balances")
+    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="leave_balances")
+    leave_type = models.CharField(max_length=16, choices=LeaveRequest.LeaveType.choices)
+    year = models.PositiveIntegerField()
+    entitled_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    used_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    adjusted_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("company", "employee", "leave_type", "year"), name="uniq_leave_balance"),
+        ]
+        indexes = [models.Index(fields=("company", "employee", "year"), name="leave_balance_idx")]
+
+    @property
+    def remaining_days(self):
+        return self.entitled_days + self.adjusted_days - self.used_days
+
+
+class EmployeeDocument(models.Model):
+    class Category(models.TextChoices):
+        CONTRACT = "contract", "Contract"
+        IDENTIFICATION = "identification", "Identification"
+        CERTIFICATE = "certificate", "Certificate"
+        ADMINISTRATIVE = "administrative", "Administrative"
+        FINANCIAL = "financial", "Financial"
+        OTHER = "other", "Other"
+
+    company = models.ForeignKey(Company, on_delete=models.CASCADE, related_name="employee_documents")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="documents")
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="uploaded_employee_documents")
+    category = models.CharField(max_length=24, choices=Category.choices, default=Category.OTHER)
+    title = models.CharField(max_length=240)
+    file = models.FileField(upload_to="employee-documents/")
+    original_name = models.CharField(max_length=255)
+    content_type = models.CharField(max_length=100, blank=True)
+    size_bytes = models.PositiveBigIntegerField(default=0)
+    expires_at = models.DateField(null=True, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=("company", "employee", "category"), name="employee_document_idx")]
+
+
 class PayrollRecord(models.Model):
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
@@ -254,6 +306,8 @@ class PayrollRecord(models.Model):
         indexes = [models.Index(fields=("company", "period_start", "status"), name="payroll_company_period_idx")]
 
     def save(self, *args, **kwargs):
+        for field in ("basic_salary", "allowances", "bonuses", "deductions"):
+            setattr(self, field, Decimal(str(getattr(self, field))))
         self.net_salary = self.basic_salary + self.allowances + self.bonuses - self.deductions
         self.full_clean()
         super().save(*args, **kwargs)

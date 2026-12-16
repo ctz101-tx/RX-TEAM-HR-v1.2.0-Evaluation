@@ -9,6 +9,7 @@ from .models import (
     AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord, JobTitle,
     Conversation, ConversationParticipant, Message, MessageAttachment,
     MessageReadReceipt, Notification, Announcement, AuditEvent,
+    LeaveBalance, EmployeeDocument,
 )
 
 class UserSerializer(serializers.ModelSerializer):
@@ -317,3 +318,37 @@ class AnnouncementSerializer(serializers.ModelSerializer):
         model = Announcement
         fields = ("id", "title", "body", "is_important", "published_by", "published_at", "expires_at")
         read_only_fields = ("id", "published_by", "published_at")
+
+
+class LeaveBalanceSerializer(serializers.ModelSerializer):
+    remaining_days = serializers.DecimalField(max_digits=6, decimal_places=2, read_only=True)
+
+    class Meta:
+        model = LeaveBalance
+        fields = ("id", "leave_type", "year", "entitled_days", "used_days", "adjusted_days", "remaining_days", "updated_at")
+        read_only_fields = ("id", "used_days", "updated_at")
+
+
+class EmployeeDocumentSerializer(serializers.ModelSerializer):
+    file_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = EmployeeDocument
+        fields = ("id", "employee", "category", "title", "file", "file_url", "original_name",
+                  "content_type", "size_bytes", "expires_at", "is_active", "created_at")
+        read_only_fields = ("id", "employee", "uploaded_by", "original_name", "content_type",
+                            "size_bytes", "is_active", "created_at", "file_url")
+
+    def get_file_url(self, obj):
+        request = self.context.get("request")
+        if not obj.file:
+            return None
+        url = obj.file.url
+        return request.build_absolute_uri(url) if request else url
+
+
+class CompanySettingsSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Company
+        fields = ("id", "name", "legal_name", "is_active", "time_zone", "currency", "work_week_start", "created_at")
+        read_only_fields = ("id", "created_at")

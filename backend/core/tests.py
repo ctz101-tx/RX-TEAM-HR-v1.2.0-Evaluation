@@ -1,10 +1,14 @@
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
+from decimal import Decimal
 from rest_framework.test import APIClient
 from .models import (
     User, Company, CompanyMembership, Employee, Branch, Department,
     AttendanceRecord, WorkShift, LeaveRequest, PayrollRecord,
     Conversation, ConversationParticipant,
+    LeaveBalance, EmployeeDocument,
 )
 
 class TenantIsolationTests(TestCase):
@@ -142,6 +146,19 @@ class AttendanceModuleTests(TestCase):
         }, format="json", **self.headers)
         self.assertEqual(response.status_code, 403)
 
+    def test_attendance_record_cannot_be_hard_deleted(self):
+        record = AttendanceRecord.objects.create(
+            company=self.company,
+            employee=self.employee,
+            work_date="2026-12-12",
+        )
+        response = self.client.delete(
+            f"/api/attendance/{record.pk}/",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(AttendanceRecord.objects.filter(pk=record.pk).exists())
+
 
 class HRWorkflowTests(TestCase):
     def setUp(self):
@@ -180,6 +197,22 @@ class HRWorkflowTests(TestCase):
         foreign = Employee.objects.create(company=other_company, employee_number="F-1", full_name="Foreign")
         response = self.client.post("/api/payroll/", {"employee":foreign.pk, "period_start":"2026-12-01", "period_end":"2026-12-31"}, format="json", **self.headers)
         self.assertEqual(response.status_code, 400)
+
+    def test_approved_payroll_cannot_be_deleted(self):
+        record = PayrollRecord.objects.create(
+            company=self.company,
+            employee=self.employee,
+            period_start="2026-12-01",
+            period_end="2026-12-31",
+            basic_salary=Decimal("100"),
+            status=PayrollRecord.Status.APPROVED,
+        )
+        response = self.client.delete(
+            f"/api/payroll/{record.pk}/",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 405)
+        self.assertTrue(PayrollRecord.objects.filter(pk=record.pk).exists())
 
 
 class AuthenticationAndCorsTests(TestCase):
@@ -255,6 +288,117 @@ class AuthenticationAndCorsTests(TestCase):
                     HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
                 )
                 self.assertNotIn("Access-Control-Allow-Origin", denied)
+
+
+class HR2LifecycleTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(name="Lifecycle Tenant")
+        self.owner = User.objects.create_user("lifecycle-owner", "StrongPass!234")
+        CompanyMembership.objects.create(user=self.owner, company=self.company, role="owner")
+        self.employee_user = User.objects.create_user("lifecycle-employee", "StrongPass!234")
+        CompanyMembership.objects.create(user=self.employee_user, company=self.company, role="employee")
+        self.employee = Employee.objects.create(
+            company=self.company,
+            user=self.employee_user,
+            employee_number="LC-1",
+            full_name="Lifecycle Employee",
+        )
+        self.owner_client = APIClient()
+        self.owner_client.force_authenticate(self.owner)
+        self.employee_client = APIClient()
+        self.employee_client.force_authenticate(self.employee_user)
+        self.headers = {"HTTP_X_COMPANY_ID": str(self.company.pk)}
+
+    def test_employee_clock_in_and_out_uses_server_timestamp(self):
+        clock_in = self.employee_client.post(
+            "/api/employee/attendance/clock/",
+            {"action": "clock_in"},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(clock_in.status_code, 200)
+        record = AttendanceRecord.objects.get(company=self.company, employee=self.employee)
+        self.assertIsNotNone(record.check_in)
+        clock_out = self.employee_client.post(
+            "/api/employee/attendance/clock/",
+            {"action": "clock_out"},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(clock_out.status_code, 200)
+        record.refresh_from_db()
+        self.assertIsNotNone(record.check_out)
+
+    def test_employee_cannot_clock_in_twice(self):
+        first = self.employee_client.post("/api/employee/attendance/clock/", {"action": "clock_in"}, format="json", **self.headers)
+        second = self.employee_client.post("/api/employee/attendance/clock/", {"action": "clock_in"}, format="json", **self.headers)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 409)
+
+    def test_leave_balance_is_employee_owned(self):
+        balance = LeaveBalance.objects.create(
+            company=self.company,
+            employee=self.employee,
+            leave_type="annual",
+            year=timezone.localdate().year,
+            entitled_days=21,
+            used_days=3,
+            adjusted_days=1,
+        )
+        response = self.employee_client.get("/api/employee/leave-balances/", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(str(response.data[0]["remaining_days"]), "19.00")
+
+    def test_company_settings_requires_management_permission(self):
+        response = self.employee_client.patch(
+            "/api/company/settings/",
+            {"time_zone": "UTC", "currency": "USD"},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 403)
+        allowed = self.owner_client.patch(
+            "/api/company/settings/",
+            {"time_zone": "UTC", "currency": "USD"},
+            format="json",
+            **self.headers,
+        )
+        self.assertEqual(allowed.status_code, 200)
+        self.company.refresh_from_db()
+        self.assertEqual(self.company.time_zone, "UTC")
+        self.assertEqual(self.company.currency, "USD")
+
+    def test_employee_delete_archives_instead_of_hard_deleting(self):
+        response = self.owner_client.delete(
+            f"/api/employees/{self.employee.pk}/",
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 204)
+        self.employee.refresh_from_db()
+        self.assertFalse(self.employee.is_active)
+        self.assertEqual(self.employee.employment_status, "archived")
+        self.employee.user.refresh_from_db()
+        self.assertFalse(self.employee.user.is_active)
+
+    def test_document_upload_validates_type_and_owner_can_read(self):
+        invalid = self.owner_client.post(
+            "/api/employee-documents/",
+            {"employee": self.employee.pk, "title": "Contract", "file": SimpleUploadedFile("bad.exe", b"bad", content_type="application/x-msdownload")},
+            format="multipart",
+            **self.headers,
+        )
+        self.assertEqual(invalid.status_code, 400)
+        valid = self.owner_client.post(
+            "/api/employee-documents/",
+            {"employee": self.employee.pk, "title": "Contract", "category": "contract", "file": SimpleUploadedFile("contract.pdf", b"%PDF-test", content_type="application/pdf")},
+            format="multipart",
+            **self.headers,
+        )
+        self.assertEqual(valid.status_code, 201)
+        own = self.employee_client.get("/api/employee-documents/", **self.headers)
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(len(own.data), 1)
 
 
 class HR2SecureWorkflowTests(TestCase):

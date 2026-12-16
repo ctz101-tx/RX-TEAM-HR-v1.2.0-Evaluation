@@ -25,6 +25,7 @@ class EmployeePortalScreen extends StatefulWidget {
 class _EmployeePortalScreenState extends State<EmployeePortalScreen> {
   Map<String, dynamic>? portal;
   bool loading = true;
+  bool clockSubmitting = false;
   String? error;
 
   @override
@@ -54,6 +55,37 @@ class _EmployeePortalScreenState extends State<EmployeePortalScreen> {
     }
   }
 
+  Future<void> _clock(String action) async {
+    if (clockSubmitting) return;
+    setState(() => clockSubmitting = true);
+    try {
+      await widget.api.request(
+        'POST',
+        'employee/attendance/clock/',
+        widget.token,
+        body: {'action': action},
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            action == 'clock_in'
+                ? (widget.isArabic ? 'تم تسجيل الحضور' : 'Clocked in')
+                : (widget.isArabic ? 'تم تسجيل الانصراف' : 'Clocked out'),
+          ),
+        ),
+      );
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    } finally {
+      if (mounted) setState(() => clockSubmitting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = portal?['profile'] is Map
@@ -64,6 +96,9 @@ class _EmployeePortalScreenState extends State<EmployeePortalScreen> {
         : <String, dynamic>{};
     final announcements = portal?['announcements'] is List
         ? portal!['announcements'] as List
+        : const [];
+    final leaveBalances = portal?['leave_balances'] is List
+        ? portal!['leave_balances'] as List
         : const [];
 
     return Scaffold(
@@ -102,6 +137,23 @@ class _EmployeePortalScreenState extends State<EmployeePortalScreen> {
                         spacing: 12,
                         runSpacing: 12,
                         children: [
+                          FilledButton.icon(
+                            onPressed: clockSubmitting ? null : () => _clock('clock_in'),
+                            icon: const Icon(Icons.login),
+                            label: Text(widget.isArabic ? 'تسجيل حضور' : 'Clock in'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: clockSubmitting ? null : () => _clock('clock_out'),
+                            icon: const Icon(Icons.logout),
+                            label: Text(widget.isArabic ? 'تسجيل انصراف' : 'Clock out'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 12,
+                        children: [
                           _StatCard(
                             title: widget.isArabic ? 'حضور الشهر' : 'Monthly attendance',
                             value: '${attendance['month_present'] ?? 0}',
@@ -124,6 +176,30 @@ class _EmployeePortalScreenState extends State<EmployeePortalScreen> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 24),
+                      Text(
+                        widget.isArabic ? 'رصيد الإجازات' : 'Leave balances',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      if (leaveBalances.isEmpty)
+                        Text(widget.isArabic ? 'لا توجد أرصدة مسجلة' : 'No leave balances recorded')
+                      else
+                        ...leaveBalances.map((item) {
+                          final balance = item is Map
+                              ? Map<String, dynamic>.from(item as Map)
+                              : <String, dynamic>{};
+                          return Card(
+                            child: ListTile(
+                              leading: const Icon(Icons.event_available),
+                              title: Text('${balance['leave_type'] ?? ''}'),
+                              trailing: Text(
+                                '${balance['remaining_days'] ?? 0}',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                            ),
+                          );
+                        }),
                       const SizedBox(height: 24),
                       Text(
                         widget.isArabic ? 'آخر الإعلانات' : 'Recent announcements',
